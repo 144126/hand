@@ -1,0 +1,38 @@
+package me.red9.hand
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+/** Test builds only: adb shell am broadcast -n me.red9.hand/.Poke --es say "turn the torch on" */
+class Poke : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        i.getStringExtra("say")?.let { Hub.typed(it) }
+        when (i.getStringExtra("do")) {
+            "join" -> Voice.join()
+            "hang" -> Voice.hang_up()
+            "stop" -> Worker.stop("stopped")
+            "forget" -> Worker.forget()
+            "tree" -> Hub.scope.launch(Dispatchers.Default) {
+                fun go(n: android.view.accessibility.AccessibilityNodeInfo, d: Int) {
+                    val b = android.graphics.Rect().also(n::getBoundsInScreen)
+                    Log.i("hand", ".".repeat(d) + "${n.className?.toString()?.substringAfterLast('.')} t=${n.text?.take(40)} d=${n.contentDescription?.take(40)} h=${n.hintText} vis=${n.isVisibleToUser} imp=${n.isImportantForAccessibility} ed=${n.isEditable} cl=${n.isClickable} sc=${n.isScrollable} foc=${n.isFocused} lab=${n.labeledBy?.text} id=${n.viewIdResourceName} $b kids=${n.childCount}")
+                    for (k in 0 until n.childCount) n.getChild(k)?.let { go(it, d + 1) } ?: Log.i("hand", ".".repeat(d + 1) + "null child $k")
+                }
+                HandService.it!!.windows.forEach { w -> Log.i("hand", "WINDOW type=${w.type} ${w.title} focused=${w.isFocused}"); if (w.type == 1) w.root?.let { go(it, 1) } }
+            }
+            "read" -> Hub.scope.launch(Dispatchers.Default) {
+                val h = HandService.it!!.hands
+                val t = LongArray(10) { val a = System.nanoTime(); h.look(); (System.nanoTime() - a) / 1000 }
+                Log.i("hand", "read us: ${t.joinToString()}")
+                h.seen.text.lines().forEach { Log.i("hand", it) }
+            }
+        }
+        i.getStringExtra("voice")?.let { Cfg.voice = it }
+        i.getStringExtra("effort")?.let { Cfg.brain_effort = it }
+        i.getStringExtra("gemini_model")?.let { Cfg.gemini_model = it }
+    }
+}

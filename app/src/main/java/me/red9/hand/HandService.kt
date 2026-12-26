@@ -1,0 +1,203 @@
+package me.red9.hand
+
+import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PointF
+import android.graphics.Rect
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.view.Display
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.ByteArrayOutputStream
+import kotlin.coroutines.resume
+
+/** The one service: eyes, fingers, floating button, and the process that keeps a call alive. */
+class HandService : AccessibilityService() {
+    companion object { @Volatile var it: HandService? = null }
+
+    val main = Handler(Looper.getMainLooper())
+    val eyes = Eyes(this)
+    val hands = Hands(this, eyes)
+    val phone by lazy { Phone(this) }
+    var orb: Orb? = null
+        private set
+
+    @Volatile var last_event = 0L
+    @Volatile var last_window = 0L
+    @Volatile var last_scroll = 0L
+    private var toast_text = ""
+    private var toast_at = 0L
+    private val names = HashMap<String, String>()
+
+    class Note(val app: String, val text: String, val at: Long, val n: Notification?)
+    /** Notifications since the service started, newest first. */
+    val notes = ArrayDeque<Note>()
+
+    override fun onServiceConnected() {
+        it = this
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("call", "live call", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel("ask", "questions and results", NotificationManager.IMPORTANCE_HIGH))
+        orb = Orb(this)
+        Hub.scope.launch { // one place decides if we are in the foreground
+            combine(Hub.call, Hub.task) { c, t -> (c != Call.OFF) to t }.collect { (calling, task) -> foreground(calling, task) }
+        }
+    }
+
+    override fun onDestroy() {
+        it = null
+        Voice.hang_up()
+        Worker.stop("")
+        orb?.remove()
+        super.onDestroy()
+    }
+
+    override fun onInterrupt() = Unit
+
+    override fun onAccessibilityEvent(e: AccessibilityEvent) {
+        if (e.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) return note_or_toast(e)
+        if (e.packageName == packageName) return
+        last_event = SystemClock.uptimeMillis()
+        when (e.eventType) { AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> last_window = last_event; AccessibilityEvent.TYPE_VIEW_SCROLLED -> last_scroll = last_event }
+    }
+
+    private fun note_or_toast(e: AccessibilityEvent) {
+        val text = e.text.joinToString(" ").trim()
+        if (e.className?.contains("Toast") == true) { toast_text = text; toast_at = SystemClock.uptimeMillis(); return }
+        val n = e.parcelableData as? Notification
+        if (n != null && (n.flags and Notification.FLAG_ONGOING_EVENT) != 0 || e.packageName == packageName) return
+        val x = n?.extras
+        val title = x?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val body = (x?.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: x?.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
+        val full = listOf(title, body).filter { it.isNotBlank() }.joinToString(": ").ifEmpty { text }
+        if (full.isBlank()) return
+        synchronized(notes) {
+            val app = app_name(e.packageName?.toString().orEmpty())
+            notes.removeAll { it.app == app && it.text == full }
+            notes.addFirst(Note(app, full, System.currentTimeMillis(), n))
+            while (notes.size > 40) notes.removeLast()
+        }
+    }
+
+    fun toast(): String? = toast_text.takeIf { it.isNotEmpty() && SystemClock.uptimeMillis() - toast_at < 3500 }
+
+    fun app_name(pkg: String): String = names.getOrPut(pkg) {
+        runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+    }
+
+    fun display_box(): Rect = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+    fun locked() = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    fun top_root(): AccessibilityNodeInfo? = windows.firstOrNull {
+        it.type == AccessibilityWindowInfo.TYPE_APPLICATION && !it.isInPictureInPictureMode ||
+            it.type == AccessibilityWindowInfo.TYPE_SYSTEM && Rect().also(it::getBoundsInScreen).height() > display_box().height() / 4
+    }?.root
+
+    fun focused_field(): AccessibilityNodeInfo? = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable && it.packageName != packageName }
+
+    fun copy(text: String) = getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("hand", text))
+
+    /** Turns the screen on and slides away a lock with no code. True if apps can be used. */
+    suspend fun wake(): Boolean {
+        val pm = getSystemService(PowerManager::class.java)
+        if (!pm.isInteractive) {
+            @Suppress("DEPRECATION")
+            pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "hand:wake").acquire(8000)
+            for (i in 1..20) { if (pm.isInteractive) break; delay(100) }
+            delay(400)
+        }
+        if (locked() && !getSystemService(KeyguardManager::class.java).isDeviceLocked) {
+            val b = display_box()
+            hands.swipe(PointF(b.width() / 2f, b.height() * 0.85f), PointF(b.width() / 2f, b.height() * 0.2f))
+            for (i in 1..15) { if (!locked()) break; delay(100) }
+        }
+        return !locked()
+    }
+
+    /** A JPEG of the screen. With numbers, each item from the last list wears its number. */
+    suspend fun picture(numbers: Screen? = null, wide: Int = 720): ByteArray? {
+        for (i in 1..4) {
+            val shot = shoot()
+            if (shot != null) return encode(shot, numbers, wide)
+            delay(340) // Android allows about three pictures a second
+        }
+        return null
+    }
+
+    private suspend fun shoot(): Bitmap? = suspendCancellableCoroutine { c ->
+        val cb = object : TakeScreenshotCallback {
+            override fun onSuccess(r: ScreenshotResult) {
+                val b = Bitmap.wrapHardwareBuffer(r.hardwareBuffer, r.colorSpace)
+                r.hardwareBuffer.close()
+                if (c.isActive) c.resume(b)
+            }
+            override fun onFailure(code: Int) { if (c.isActive) c.resume(null) }
+        }
+        // when one full window is all there is, take that one alone: our own button and caption stay out of it
+        val top = windows.firstOrNull { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY && Rect().also(it::getBoundsInScreen).height() > display_box().height() / 6 }
+        val whole = top?.type == AccessibilityWindowInfo.TYPE_APPLICATION && Rect().also(top::getBoundsInScreen) == display_box()
+        if (Build.VERSION.SDK_INT >= 34 && whole) takeScreenshotOfWindow(top!!.id, { it.run() }, cb) else takeScreenshot(Display.DEFAULT_DISPLAY, { it.run() }, cb)
+    }
+
+    private fun encode(hard: Bitmap, numbers: Screen?, wide: Int): ByteArray {
+        val soft = hard.copy(Bitmap.Config.ARGB_8888, false)
+        hard.recycle()
+        val k = minOf(1f, wide.toFloat() / minOf(soft.width, soft.height))
+        val out = Bitmap.createScaledBitmap(soft, (soft.width * k).toInt(), (soft.height * k).toInt(), true).let { if (it.isMutable) it else it.copy(Bitmap.Config.ARGB_8888, true) }
+        if (numbers != null) {
+            val c = Canvas(out)
+            val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 20f; isFakeBoldText = true; color = Color.BLACK }
+            val back = Paint().apply { color = Color.YELLOW }
+            for (i in numbers.items) {
+                if (i.kind == "text" || i.kind == "row") continue
+                val t = i.n.toString()
+                val x = i.box.left * k; val y = i.box.top * k
+                c.drawRect(x, y, x + ink.measureText(t) + 6, y + 24, back)
+                c.drawText(t, x + 3, y + 19, ink)
+            }
+        }
+        val o = ByteArrayOutputStream(160_000)
+        out.compress(Bitmap.CompressFormat.JPEG, 72, o)
+        return o.toByteArray()
+    }
+
+    private fun open_app() = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+
+    private fun foreground(calling: Boolean, task: String) {
+        if (!calling) { stopForeground(STOP_FOREGROUND_REMOVE); return }
+        val n = Notification.Builder(this, "call").setSmallIcon(R.drawable.ic_note).setContentTitle("hand is listening")
+            .setContentText(task.ifEmpty { "talk to me from any app" }).setOngoing(true).setContentIntent(open_app()).build()
+        runCatching { startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) }.onFailure { Hub.note("android would not let the call run in the background: ${it.message}") }
+    }
+
+    /** A buzz and a banner for questions and results, unless Ed is already on the call. */
+    fun tell_ed(text: String) {
+        if (Hub.call.value != Call.OFF || !hasPerm(android.Manifest.permission.POST_NOTIFICATIONS)) return
+        val n = Notification.Builder(this, "ask").setSmallIcon(R.drawable.ic_note).setContentTitle("hand").setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text)).setAutoCancel(true).setContentIntent(open_app()).build()
+        getSystemService(NotificationManager::class.java).notify(2, n)
+    }
+}

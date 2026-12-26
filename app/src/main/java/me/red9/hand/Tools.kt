@@ -1,0 +1,307 @@
+package me.red9.hand
+
+import android.graphics.PointF
+import android.os.SystemClock
+import android.view.KeyEvent
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+class Out(val text: String, val pics: List<ByteArray> = emptyList(), val ok: Boolean = true)
+class P(val name: String, val type: String, val about: String, val need: Boolean = true, val options: List<String>? = null)
+class Tool(val name: String, val about: String, val params: List<P> = emptyList(), val run: suspend (JSONObject) -> Out)
+
+/**
+ * Everything a model can do, in one place. The same list is turned into the shape each API wants.
+ * Rule for every tool: say what happened, show the new screen, and if it failed say what to do next.
+ */
+class Tools(private val s: HandService, private val task: () -> String = { "" }) {
+    private val h = s.hands
+    private val ph = s.phone
+
+    /** The screen the model was looking at when it chose its actions. */
+    private var shown: Screen = Screen("", "", emptyList(), 0, false)
+    private var paid_ok_at = 0L
+
+    /** Call once per model turn, before running its tool calls. */
+    fun freeze() { shown = h.seen }
+
+    private val phone = Tool(
+        "phone", "Do one instant thing on the phone without touching the screen. value is only needed where shown: " +
+            "open (value: app name, web link or settings page such as \"wifi settings\"), back, home, recents, notifications (list them), notifications_panel, reply (value: \"1: text\", number from notifications), " +
+            "call (value: contact name or number), contacts (value: name), volume (value: 0-100, up, down), torch (value: on, off), play, pause, next, previous, " +
+            "alarm (value: \"07:30 label\"), timer (value: \"10 minutes\"), copy (value: text), quick_settings, lock, screenshot, info (time, battery, internet)",
+        listOf(P("action", "string", "Which thing to do.", options = ACTIONS), P("value", "string", "Extra detail, only for the actions that need it.", need = false)),
+    ) { a -> phone_do(a.optString("action").lowercase().trim().replace(' ', '_').ifEmpty { "info" }, a.optString("value").trim()) }
+
+    private val remember = Tool("remember", "Save a lasting fact about the user for next time, such as who \"mum\" is in their contacts.", listOf(P("fact", "string", "One short sentence."))) { a ->
+        val f = a.optString("fact").trim()
+        if (f.isNotEmpty() && f !in Cfg.facts) Cfg.facts = (Cfg.facts.lines() + f).filter { it.isNotBlank() }.takeLast(60).joinToString("\n")
+        Out("Saved.")
+    }
+
+    /** For the brain that works the screen. */
+    val hands_on: List<Tool> = listOf(
+        Tool("tap", "Tap a numbered line on the screen. hold=true presses for a moment, to open extra options.", listOf(P("n", "integer", "The number in [ ]."), P("hold", "boolean", "Long press.", need = false))) { a ->
+            act(a, "n") { it ->
+                val hold = Match.truth(a.opt("hold"))
+                refuse(it.kind, it.label)?.let { no -> return@act no }
+                val t = SystemClock.uptimeMillis()
+                val before = h.seen.sig
+                if (hold) h.hold(it) else h.tap(it)
+                if (h.settle(t).sig == before) h.look(fresh = true)
+                step((if (hold) "held " else "tapped ") + name(it))
+                screen((if (hold) "Held " else "Tapped ") + name(it) + "." + if (h.seen.sig == before) " The screen looks the same as before." else "")
+            }
+        },
+        Tool(
+            "type", "Put text in a field. It replaces what is there unless add=true. enter=true then presses the search/send/go key. On a slider, text is the new value.",
+            listOf(P("n", "integer", "The field's number. Leave out to use the field with the cursor.", need = false), P("text", "string", "Exactly what to write."), P("enter", "boolean", "Press enter after.", need = false), P("add", "boolean", "Keep the old text and add to it.", need = false)),
+        ) { a ->
+            val text = a.optString("text")
+            val go: suspend (Item?) -> Out = { it ->
+                val t = SystemClock.uptimeMillis()
+                val bad = h.type(it, text, Match.truth(a.opt("add")))
+                val enter = Match.truth(a.opt("enter"))
+                if (bad == null && enter) { delay(60); h.enter() }
+                h.settle(if (enter) SystemClock.uptimeMillis() else t)
+                if (bad == null) step("typed “${text.take(60)}”")
+                screen(bad ?: ("Typed it" + if (enter) " and pressed enter." else "."), bad == null)
+            }
+            if (Match.number(a.opt("n")) == null) touch { go(null) } else act(a, "n", go)
+        },
+        Tool("scroll", "Scroll to see more.", listOf(P("direction", "string", "Which way to look.", options = listOf("down", "up", "left", "right")), P("n", "integer", "A line inside the list to scroll, if there are several lists.", need = false))) { a ->
+            touch {
+                val dir = a.optString("direction", "down").lowercase()
+                val it = Match.number(a.opt("n"))?.let { n -> h.find(shown, n) }
+                val moved = h.scroll(dir, it)
+                step("scrolled $dir")
+                screen(if (moved) "Scrolled $dir." else "Nothing moved. This is the end in that direction.")
+            }
+        },
+        Tool("find", "Scroll the page or list, down and then up, until these words show up, and stop there. Much faster than scrolling yourself.", listOf(P("text", "string", "Words to look for, a few are enough."))) { a ->
+            touch {
+                val q = a.optString("text").trim().lowercase()
+                if (q.isEmpty()) return@touch screen("text is missing. Example: find(\"Privacy\").", false)
+                step("looking for “$q”")
+                fun hit() = h.seen.items.firstOrNull { q in it.label.lowercase() }
+                h.look()
+                val stop = SystemClock.uptimeMillis() + 40_000
+                var down = 0
+                while (hit() == null && down < 60 && SystemClock.uptimeMillis() < stop && h.scroll("down", null)) down++
+                var up = 0 // the list may have opened in the middle
+                while (hit() == null && up < down + 60 && SystemClock.uptimeMillis() < stop && h.scroll("up", null)) up++
+                val it = hit()
+                screen(if (it != null) "Found it: [${it.n}] ${name(it)}." else "\"$q\" is nowhere in this list. Try other words, a search box, or another page.", it != null)
+            }
+        },
+        Tool("read_all", "Scroll through the whole page or chat and return all of its words at once. Use it to summarise or search something long.", listOf(P("direction", "string", "down for pages, up for older chat messages.", need = false, options = listOf("down", "up")))) { a ->
+            touch {
+                val dir = if (a.optString("direction") == "up") "up" else "down"
+                step("reading the whole page")
+                val all = LinkedHashSet<String>()
+                var pages = 0
+                do {
+                    val l = (if (pages == 0) h.look() else h.seen).items.filter { it.label.isNotBlank() }.map { it.label }
+                    if (dir == "down") all += l else { val old = all.toList(); all.clear(); all += l; all += old }
+                } while (++pages < 15 && all.sumOf { it.length } < 14_000 && h.scroll(dir, null))
+                Out("Read $pages pages:\n${all.joinToString("\n").take(14_000)}\n\n${now()}")
+            }
+        },
+        Tool("look", "See a picture of the screen, with the item numbers drawn on it. Use it when the list is empty, unclear, or you need to see an image, map, game or colour.") { _ ->
+            touch {
+                val scr = h.look(fresh = true)
+                step("looked at the screen")
+                val pic = s.picture(scr) ?: return@touch screen("No picture: this app blocks screenshots. Use the list instead.", false)
+                Out("Picture taken. Yellow tags are the item numbers. For a spot with no number, use gesture(\"tap\", \"x,y\") where x and y go from 0 to 1000 across and down the picture.\n\n${now()}", listOf(pic))
+            }
+        },
+        Tool(
+            "gesture", "A finger movement for things that have no number, and for dragging, swiping and zooming. from and to are each an item number (\"5\") or a point (\"500,300\"). Points go from 0,0 at the top left to 1000,1000 at the bottom right.",
+            listOf(P("kind", "string", "The movement.", options = listOf("tap", "double_tap", "hold", "swipe", "drag", "zoom_in", "zoom_out")), P("from", "string", "Where to start."), P("to", "string", "Where to end. Only for swipe and drag.", need = false)),
+        ) { a ->
+            touch {
+                val kind = a.optString("kind").lowercase().replace(' ', '_')
+                val p = spot(a.opt("from")) ?: return@touch screen("from must be an item number like \"5\" or a point like \"500,300\".", false)
+                val q = spot(a.opt("to"))
+                if (kind in listOf("swipe", "drag") && q == null) return@touch screen("$kind also needs to. Example: gesture(\"$kind\", \"500,800\", \"500,200\").", false)
+                h.seen.items.filter { it.box.contains(p.x.toInt(), p.y.toInt()) }.minByOrNull { it.box.width() * it.box.height() }?.let { refuse(it.kind, it.label)?.let { no -> return@touch no } }
+                val t = SystemClock.uptimeMillis()
+                val before = h.seen.sig
+                val ok = when (kind) {
+                    "tap" -> h.finger(p.x, p.y); "double_tap" -> h.double_tap(p.x, p.y); "hold" -> h.press(p.x, p.y, 700)
+                    "swipe" -> h.swipe(p, q!!); "drag" -> h.drag(p, q!!); "zoom_in" -> h.pinch(p, true); "zoom_out" -> h.pinch(p, false)
+                    else -> return@touch screen("No gesture called \"$kind\". Use tap, double_tap, hold, swipe, drag, zoom_in or zoom_out.", false)
+                }
+                h.settle(t)
+                step(kind.replace('_', ' '))
+                screen(if (!ok) "Android cancelled the movement. Try again." else "Done: $kind." + if (h.seen.sig == before) " The list looks the same; if you expected a change, call look()." else "", ok)
+            }
+        },
+        Tool("wait", "Wait for something slow, up to 10 minutes, without doing anything. Ends early when the words in until appear.", listOf(P("seconds", "integer", "Longest time to wait."), P("until", "string", "Words to wait for.", need = false))) { a ->
+            val sec = (Match.number(a.opt("seconds")) ?: 5).coerceIn(1, 600)
+            val q = a.optString("until").trim().lowercase()
+            step(if (q.isEmpty()) "waiting" else "waiting for “$q”")
+            val end = SystemClock.uptimeMillis() + sec * 1000L
+            var hit = false
+            while (!hit && SystemClock.uptimeMillis() < end) {
+                delay(if (q.isEmpty()) minOf(1000L, end - SystemClock.uptimeMillis()).coerceAtLeast(1) else 1000)
+                if (q.isNotEmpty()) hit = h.busy.withLock { h.look() }.text.lowercase().contains(q)
+            }
+            h.look()
+            screen(if (q.isEmpty()) "Waited $sec seconds." else if (hit) "\"$q\" appeared." else "\"$q\" did not appear in $sec seconds.", q.isEmpty() || hit)
+        },
+        phone,
+        Tool("web", "Search the web or read a page, without touching the screen. Give either search words or a link.", listOf(P("query", "string", "Search words, or a link to read."))) { a ->
+            val q = a.optString("query").trim()
+            step("looked up “${q.take(60)}”")
+            Out(if (Match.is_link(q)) ph.web(q) else ph.search(q))
+        },
+        Tool("files", "Find or read files on the phone. Give a full path to read that file (text, PDF, Word, Excel, picture), or a few words from its name to find it.", listOf(P("path_or_name", "string", "A path like /storage/emulated/0/Download/cv.pdf, or words from the name."))) { a ->
+            val q = a.optString("path_or_name").trim()
+            step("files: ${q.takeLast(60)}")
+            if ('/' in q) ph.read_file(q) else Out(ph.find_files(q))
+        },
+        Tool("ask", "Ask the user one short question and wait for the answer. Only for a choice that truly is theirs, or a password or unlock only they can do.", listOf(P("question", "string", "One short question."))) { a ->
+            Out("The user answered: " + Hub.ask(a.optString("question"), false) + "\n\n" + h.busy.withLock { h.look(); now() })
+        },
+        remember,
+        Tool("done", "Finish. Only call this when the screen shows the whole job worked, or when it truly cannot be done.", listOf(P("message", "string", "What to tell the user, one or two short sentences. Include any answer they asked for."))) { a -> Out(a.optString("message")) },
+    )
+
+    /** For the live voice. Few, simple and all instant, so talking never stalls. */
+    val voice: List<Tool> = listOf(
+        Tool("do_task", "Hand over anything that needs tapping, typing, reading apps or more than one step. A second mind that can see and use the whole phone does it in the background while you keep talking. It cannot hear the call, so put every detail in.", listOf(P("task", "string", "The full job in plain words, with every name, message and detail the user gave."))) { a ->
+            val t = a.optString("task").trim()
+            if (t.isEmpty()) return@Tool Out("task is missing. Say in one sentence what should be done.", ok = false)
+            val was = Worker.running
+            Worker.say(t)
+            Out(if (was) "A job was already running, so this was added to it. You will get a [task finished] line." else "Started. Tell the user you are on it. Do not say it is finished until a [task finished] line comes.")
+        },
+        Tool("tell_task", "Pass something to the running job: a change, an extra detail, or the user's answer to its question.", listOf(P("message", "string", "What the user said."))) { a ->
+            val t = a.optString("message").trim()
+            val q = Hub.ask.value
+            when {
+                q != null && Hub.ed_at < q.at -> Out("The user has not answered yet. Ask them out loud: ${q.text}", ok = false)
+                Hub.answer(t) -> Out("Passed on. The job goes on.")
+                Worker.running -> { Worker.say(t); Out("Passed on.") }
+                else -> { Worker.say(t); Out("No job was running, so this was started as a new one.") }
+            }
+        },
+        Tool("stop_task", "Stop the running job at once.") { _ -> Out(if (Worker.running) { Worker.stop("stopped"); "Stopped." } else "Nothing was running.") },
+        phone,
+        Tool("look", "See what is on the screen right now, to talk about it.", listOf(P("question", "string", "What the user wants to know about it.", need = false))) { a ->
+            h.busy.withLock {
+                if (!s.wake()) return@withLock Out(LOCKED, ok = false)
+                val scr = h.look()
+                val pic = s.picture(null, 640)
+                if (Voice.sees || pic == null) Out(scr.text.take(3500), listOfNotNull(pic))
+                else Out(scr.text.take(2500) + "\nIn the picture: " + Brain.see(pic, a.optString("question").ifEmpty { "Describe what is on this phone screen in three sentences." }))
+            }
+        },
+        remember,
+        Tool("hang_up", "End the call when the user says goodbye. A running job carries on by itself.") { _ -> Voice.leave_after_speech(); Out("Say a two word goodbye.") },
+    )
+
+    suspend fun run(list: List<Tool>, name: String, args: JSONObject): Out {
+        val real = ALIAS[name] ?: name
+        val t = list.firstOrNull { it.name == real } ?: return Out("There is no tool called \"$name\". You have: ${list.joinToString { it.name }}.", ok = false)
+        // a lone argument under the wrong name is still clear enough
+        t.params.singleOrNull { it.need }?.let { p -> if (!args.has(p.name) && args.length() == 1) args.put(p.name, args.get(args.keys().next())) }
+        t.params.firstOrNull { it.need && (!args.has(it.name) || args.isNull(it.name)) }?.let {
+            return Out("$real needs \"${it.name}\": ${it.about} Call it again like this: $real(${t.params.filter(P::need).joinToString { p -> "${p.name}=${if (p.type == "integer") "3" else "\"…\""}" }}).", ok = false)
+        }
+        return try { t.run(args) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Out("$real hit a snag (${e.message ?: e.javaClass.simpleName}). Try again or do it another way.\n\n${now()}", ok = false) }
+    }
+
+    // ---- shared parts ----
+
+    fun now() = "SCREEN NOW:\n${h.seen.text}"
+    private fun screen(what: String, ok: Boolean = true) = Out("$what\n\n${now()}", ok = ok)
+    private fun name(i: Item) = if (i.label.isEmpty()) "the ${i.kind}" else "“${i.label.take(60)}”"
+    private fun step(t: String) { Hub.add('s', t); Hub.caption.value = t }
+
+    /** One action at a time, on a screen that is on and unlocked. */
+    private suspend fun touch(f: suspend () -> Out): Out = h.busy.withLock { if (s.wake()) f() else Out(LOCKED, ok = false) }
+
+    private suspend fun act(a: JSONObject, key: String, f: suspend (Item) -> Out): Out = touch {
+        val n = Match.number(a.opt(key)) ?: return@touch screen("Give the number of a line, like 4.", false)
+        val it = h.find(shown, n) ?: return@touch if (n in 1..shown.items.size) { h.look(); screen("[$n] is no longer on the screen. Use the numbers below.", false) }
+        else { h.look(); screen("There is no [$n]. Use one of the numbers below.", false) }
+        f(it)
+    }
+
+    private fun spot(v: Any?): PointF? {
+        val nums = Regex("-?\\d+(\\.\\d+)?").findAll(v?.toString() ?: return null).map { it.value.toFloat() }.toList()
+        val b = s.display_box()
+        return when {
+            nums.size >= 2 -> PointF(nums[0].coerceIn(0f, 1000f) * b.width() / 1000, nums[1].coerceIn(0f, 1000f) * b.height() / 1000)
+            nums.size == 1 -> h.find(shown, nums[0].toInt())?.let { PointF(it.box.exactCenterX(), it.box.exactCenterY()) }
+            else -> null
+        }
+    }
+
+    /** Money and deleting always go past Ed first. The model never has to think about it. */
+    private suspend fun refuse(kind: String, label: String): Out? {
+        if (!Cfg.guard) return null
+        val r = Match.risk(kind, label, task()) ?: return null
+        if (r == 'm' && System.currentTimeMillis() - paid_ok_at < 60_000) return null
+        h.busy.unlock() // the call may still look at the screen while we wait
+        val said = try { Hub.ask("about to tap “$label” in ${s.app_name(h.seen.pkg)}. ok?", true) } finally { withContext(NonCancellable) { h.busy.lock() } }
+        if (Regex("^\\W*(y|yes|yea|yeah|yep|yup|ok|okay|sure|go|do it|confirm|approve|alright|please do|correct)\\b", RegexOption.IGNORE_CASE).containsMatchIn(said)) {
+            if (r == 'm') paid_ok_at = System.currentTimeMillis()
+            return null
+        }
+        return screen("The user did not allow tapping “$label”. They said: \"$said\". Do not tap it. Do what they said, or finish with done().", false)
+    }
+
+    private suspend fun phone_do(action: String, v: String): Out {
+        val global = GLOBAL[action]
+        if (global != null) return touch { val t = SystemClock.uptimeMillis(); val ok = s.performGlobalAction(global); if (action != "lock") h.settle(t); step(action.replace('_', ' ')); if (action == "lock") Out("Locked.") else screen(if (ok) "Done: $action." else "Android refused: $action.", ok) }
+        fun need(ex: String): Out? = if (v.isEmpty()) Out("$action needs a value. Example: phone(\"$action\", \"$ex\").", ok = false) else null
+        return when (action) {
+            "open" -> need("WhatsApp") ?: touch {
+                val t = SystemClock.uptimeMillis()
+                val bad = ph.open(v)
+                if (bad != null) return@touch screen(bad, false)
+                step("opened $v")
+                h.arrive(ph.target, h.seen.pkg, t)
+                screen("Opened $v.")
+            }
+            "scroll_down", "scroll_up" -> touch { screen(if (h.scroll(action.substringAfter('_'), null)) "Scrolled." else "This is the end.") }
+            "notifications" -> Out(ph.notifications())
+            "reply" -> need("1: on my way") ?: Out(ph.reply(v)).also { step("replied from a notification") }
+            "call" -> need("Mum") ?: Out(ph.call(v)).also { step("call: $v") }
+            "contacts" -> need("John") ?: Out(ph.contacts(v).joinToString("\n") { "${it.first}: ${it.second}" }.ifEmpty { "No contact matches \"$v\" (or contacts are not allowed yet)." })
+            "volume" -> need("50") ?: Out(ph.volume(v))
+            "torch" -> Out(ph.torch(v.lowercase() !in listOf("off", "false", "0")))
+            "play" -> { ph.media(KeyEvent.KEYCODE_MEDIA_PLAY); Out("Playing.") }
+            "pause" -> { ph.media(KeyEvent.KEYCODE_MEDIA_PAUSE); Out("Paused.") }
+            "next" -> { ph.media(KeyEvent.KEYCODE_MEDIA_NEXT); Out("Next one.") }
+            "previous" -> { ph.media(KeyEvent.KEYCODE_MEDIA_PREVIOUS); Out("Previous one.") }
+            "alarm" -> need("07:30 wake up") ?: Out(ph.alarm(v))
+            "timer" -> need("10 minutes") ?: Out(ph.timer(v))
+            "copy" -> need("text") ?: Out("Copied.").also { s.copy(v) }
+            "info" -> Out(ph.info())
+            else -> Match.best(action, ACTIONS)?.takeIf { it != action }?.let { phone_do(it, v) } ?: Out("phone cannot do \"$action\". It can do: ${ACTIONS.joinToString()}.", ok = false)
+        }
+    }
+
+    companion object {
+        const val LOCKED = "The phone is locked with a code only the user can enter. Ask them to unlock it, then try again."
+        val GLOBAL = mapOf("back" to 1, "home" to 2, "recents" to 3, "notifications_panel" to 4, "quick_settings" to 5, "power_menu" to 6, "split_screen" to 7, "lock" to 8, "screenshot" to 9)
+        val ACTIONS = listOf("open", "back", "home", "recents", "scroll_down", "scroll_up", "notifications", "notifications_panel", "reply", "call", "contacts", "volume", "torch", "play", "pause", "next", "previous", "alarm", "timer", "copy", "quick_settings", "split_screen", "power_menu", "lock", "screenshot", "info")
+        private val ALIAS = mapOf("click" to "tap", "press" to "tap", "input" to "type", "input_text" to "type", "write" to "type", "swipe" to "gesture", "see" to "look", "read" to "read_all", "finish" to "done", "search" to "web", "read_file" to "files", "start_task" to "do_task")
+
+        fun schema(t: Tool, up: Boolean) = JSONObject().put("type", if (up) "OBJECT" else "object")
+            .put("properties", JSONObject().apply { t.params.forEach { p -> put(p.name, JSONObject().put("type", if (up) p.type.uppercase() else p.type).put("description", p.about).apply { p.options?.let { put("enum", JSONArray(it)) } }) } })
+            .put("required", JSONArray(t.params.filter { it.need }.map { it.name }))
+
+        fun openai(l: List<Tool>) = JSONArray(l.map { JSONObject().put("type", "function").put("function", JSONObject().put("name", it.name).put("description", it.about).put("parameters", schema(it, false))) })
+        fun gemini(l: List<Tool>) = JSONArray(l.map { t -> JSONObject().put("name", t.name).put("description", t.about).apply { if (t.params.isNotEmpty()) put("parameters", schema(t, true)) } })
+        fun phonic(l: List<Tool>) = JSONArray(l.map { JSONObject().put("type", "custom_websocket").put("tool_schema", JSONObject().put("type", "function").put("function", JSONObject().put("name", it.name).put("description", it.about).put("parameters", schema(it, false).put("additionalProperties", false)))).put("execution_mode", "sync").put("tool_call_output_timeout_ms", 30_000).put("require_speech_before_tool_call", false) }).put("web_search")
+    }
+}

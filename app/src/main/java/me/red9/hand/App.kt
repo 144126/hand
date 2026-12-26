@@ -1,0 +1,164 @@
+package me.red9.hand
+
+import android.app.Application
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.TimeUnit
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
+
+class App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Cfg.p = getSharedPreferences("hand", MODE_PRIVATE)
+        Hub.dir = filesDir
+        Hub.load()
+    }
+}
+
+/** Everything Ed can change. Personal builds start with the keys from local.properties. */
+object Cfg {
+    lateinit var p: SharedPreferences
+
+    private class S(val d: String) : ReadWriteProperty<Any?, String> {
+        override fun getValue(thisRef: Any?, property: KProperty<*>) = p.getString(property.name, d) ?: d
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: String) = p.edit().putString(property.name, value.trim()).apply()
+    }
+
+    private class B(val d: Boolean) : ReadWriteProperty<Any?, Boolean> {
+        override fun getValue(thisRef: Any?, property: KProperty<*>) = p.getBoolean(property.name, d)
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: Boolean) = p.edit().putBoolean(property.name, value).apply()
+    }
+
+    var owner by S(BuildConfig.OWNER)
+
+    // the live voice: "gemini" or "phonic"
+    var voice by S("gemini")
+    var gemini_key by S(BuildConfig.GEMINI_KEY)
+    var gemini_model by S("gemini-4-live")
+    var gemini_voice by S("Puck")
+    var phonic_key by S(BuildConfig.PHONIC_KEY)
+    var phonic_model by S("phonic-1.1")
+    var phonic_voice by S("sabrina")
+
+    // the brain that uses the screen: any OpenAI-compatible server
+    var brain_url by S(BuildConfig.BRAIN_URL)
+    var brain_key by S(BuildConfig.BRAIN_KEY)
+    var brain_model by S("subq-savant-latest")
+    var brain_effort by S("low")
+
+    var guard by B(true)
+    var captions by B(true)
+    var orb by B(true)
+    var orb_x by S("")
+    var orb_y by S("")
+    var facts by S("")
+}
+
+/** One line of the chat. who: 'e' Ed, 'h' hand, 's' a step hand took. */
+class Line(val who: Char, val text: String)
+
+/** Something only Ed can answer. */
+class Ask(val text: String, val yes_no: Boolean) {
+    val answer = CompletableDeferred<String>()
+    val at = System.currentTimeMillis()
+}
+
+enum class Call { OFF, JOINING, LISTENING, THINKING, SPEAKING }
+
+/** The one place state lives. Every screen draws from here and nothing else. */
+object Hub {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> note("something broke: ${e.message}") })
+    val http: OkHttpClient by lazy {
+        OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS).build()
+    }
+
+    val call = MutableStateFlow(Call.OFF)
+    val muted = MutableStateFlow(false)
+    val task = MutableStateFlow("")
+    val caption = MutableStateFlow("")
+    val ask = MutableStateFlow<Ask?>(null)
+    val chat_version = MutableStateFlow(0)
+    val problem = MutableStateFlow("")
+
+    /** The hand app itself is in front, so the floating button steps out of the way. */
+    val app_open = MutableStateFlow(false)
+
+    /** Sound level 0..1 of whoever is talking, for the button's bars. */
+    @Volatile var level = 0f
+
+    /** Last time Ed himself said or typed something. */
+    @Volatile var ed_at = 0L
+
+    /** Pictures and files Ed attached, newest last. The next task gets them. */
+    val attached = ArrayList<Attachment>()
+
+    lateinit var dir: File
+    private val chat = ArrayList<Line>()
+    private val file get() = File(dir, "chat.jsonl")
+
+    @Synchronized fun lines(): List<Line> = ArrayList(chat)
+
+    @Synchronized fun add(who: Char, text: String) {
+        if (text.isBlank()) return
+        val l = Line(who, text.trim())
+        chat += l
+        if (chat.size > 400) { chat.subList(0, 100).clear(); save() } else runCatching { file.appendText(json(l)) }
+        chat_version.value++
+    }
+
+    @Synchronized fun clear() { chat.clear(); file.delete(); chat_version.value++ }
+
+    @Synchronized fun load() {
+        runCatching { file.forEachLine { l -> JSONObject(l).let { chat += Line(it.getString("w")[0], it.getString("t")) } } }
+    }
+
+    private fun save() = runCatching { file.writeText(chat.joinToString("") { json(it) }) }
+    private fun json(l: Line) = JSONObject().put("w", l.who.toString()).put("t", l.text).toString() + "\n"
+
+    /** A problem Ed should see, in words he can act on. */
+    fun note(text: String) { problem.value = text; add('s', text) }
+
+    /** Puts a question to Ed and waits. Answers come from the card, the chat or the call. */
+    suspend fun ask(text: String, yes_no: Boolean): String {
+        val a = Ask(text, yes_no)
+        ask.value = a
+        add('h', text)
+        HandService.it?.tell_ed(text)
+        Voice.event("[the task needs an answer] $text\nAsk this out loud now. When he replies, call tell_task with his answer.")
+        return try {
+            withTimeoutOrNull(15 * 60_000L) { a.answer.await() } ?: "no answer"
+        } finally {
+            if (ask.value === a) ask.value = null
+        }
+    }
+
+    /** True if this text answered an open question. */
+    fun answer(text: String): Boolean = ask.value?.answer?.complete(text) == true
+
+    /** Everything Ed types ends up here, from the app or the floating button. */
+    fun typed(text: String) {
+        val t = text.trim()
+        val has_file = synchronized(attached) { attached.any { !it.told } }
+        if (t.isEmpty() && !has_file) return
+        ed_at = System.currentTimeMillis()
+        if (t.isNotEmpty()) add('e', t)
+        when {
+            answer(t) -> Unit
+            call.value != Call.OFF -> Voice.typed(t.ifEmpty { "Look at what I attached." })
+            else -> Worker.say(t.ifEmpty { "Look at what I attached and tell me what it is." })
+        }
+    }
+}
+
+fun Context.hasPerm(p: String) = checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED

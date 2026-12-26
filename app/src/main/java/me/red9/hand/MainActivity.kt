@@ -1,0 +1,321 @@
+package me.red9.hand
+
+import android.Manifest.permission.CALL_PHONE
+import android.Manifest.permission.POST_NOTIFICATIONS
+import android.Manifest.permission.READ_CONTACTS
+import android.Manifest.permission.RECORD_AUDIO
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Environment
+import android.os.PowerManager
+import android.provider.Settings
+import android.text.Editable
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.widget.AbsListView
+import android.widget.BaseAdapter
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.ScrollView
+import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import me.red9.hand.Ui.at
+import me.red9.hand.Ui.dp
+import me.red9.hand.Ui.pressable
+import okhttp3.Request
+import org.json.JSONArray
+
+/** The app: set up once, then a chat with a big talk button. Settings live behind the sliders icon. */
+class MainActivity : Activity() {
+    private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var root: FrameLayout
+    private var home: View? = null
+    private var draft: EditText? = null
+    private var in_settings = false
+    private val back = OnBackInvokedCallback { show_home() }
+
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        window.setDecorFitsSystemWindows(false)
+        root = FrameLayout(this).apply {
+            setBackgroundColor(Ui.INK)
+            setOnApplyWindowInsetsListener { v, i -> i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout()).let { v.setPadding(it.left, it.top, it.right, it.bottom) }; WindowInsets.CONSUMED }
+        }
+        setContentView(root)
+        show_home()
+        if (b == null) shared(intent)
+    }
+
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); shared(i) }
+    override fun onStart() { super.onStart(); Hub.app_open.value = true; Brain.warm() }
+    override fun onStop() { Hub.app_open.value = false; super.onStop() }
+    override fun onResume() { super.onResume(); if (!in_settings) setup() }
+    override fun onDestroy() { ui.cancel(); super.onDestroy() }
+
+    /** Something shared to hand from another app. */
+    @Suppress("DEPRECATION")
+    private fun shared(i: Intent) {
+        val files = when (i.action) {
+            Intent.ACTION_SEND -> listOfNotNull(i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
+            Intent.ACTION_SEND_MULTIPLE -> i.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            else -> return
+        }
+        if (files.isNotEmpty()) PickActivity.attach(applicationContext, files)
+        i.getStringExtra(Intent.EXTRA_TEXT)?.let { draft?.setText(it); draft?.setSelection(it.length) }
+        draft?.requestFocus()
+    }
+
+    private fun swap(v: View) { root.removeAllViews(); root.addView(v, MATCH_PARENT, MATCH_PARENT) }
+
+    // ---- home ----
+
+    private lateinit var steps: LinearLayout
+    private lateinit var list: ListView
+
+    private fun show_home() {
+        if (in_settings) { in_settings = false; onBackInvokedDispatcher.unregisterOnBackInvokedCallback(back) }
+        val v = home ?: make_home().also { home = it }
+        swap(v); setup()
+    }
+
+    private fun make_home(): View {
+        val state = Ui.text(this, "", 14, Ui.QUIET).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        val head = Ui.row(this,
+            Ui.column(this, Ui.text(this, "hand", 30, bold = true), state.at(top = 4)).at(0, weight = 1f),
+            Ui.icon(this, R.drawable.ic_more, "settings") { show_settings() }).apply { setPadding(dp(context, 20), dp(context, 12), dp(context, 8), dp(context, 8)) }
+
+        steps = Ui.column(this).apply { setPadding(dp(context, 20), 0, dp(context, 20), dp(context, 12)) }
+        val chat = Chat()
+        list = ListView(this).apply {
+            adapter = chat; divider = null; selector = android.graphics.drawable.ColorDrawable(0); isStackFromBottom = true
+            transcriptMode = AbsListView.TRANSCRIPT_MODE_NORMAL; clipToPadding = false; setPadding(dp(context, 20), dp(context, 8), dp(context, 20), dp(context, 12))
+        }
+        val empty = examples()
+        val middle = FrameLayout(this).apply { addView(list, MATCH_PARENT, MATCH_PARENT); addView(empty, MATCH_PARENT, WRAP_CONTENT) }
+
+        val asking = Ui.column(this).apply { setPadding(dp(context, 20), 0, dp(context, 20), dp(context, 8)) }
+        val files = Ui.text(this, "", 14, Ui.QUIET).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE; minHeight = dp(context, 48); gravity = Gravity.CENTER_VERTICAL; pressable { synchronized(Hub.attached) { Hub.attached.removeAll { !it.told } }; Hub.chat_version.value++ } }
+        val field = Ui.field(this, "type to hand", lines = 5).also { draft = it }
+        fun send() { val t = field.text.toString(); field.setText(""); Hub.typed(t); list.setSelection(chat.count - 1) }
+        val send = Ui.icon(this, R.drawable.ic_send, "send") { send() }
+        val type = Ui.row(this, Ui.icon(this, R.drawable.ic_pic, "attach a picture or file") { startActivity(Intent(this, PickActivity::class.java).putExtra("in_app", true)) }, field.at(0, weight = 1f), send)
+            .apply { setPadding(dp(context, 8), 0, dp(context, 8), dp(context, 8)) }
+
+        val mark = Ui.Mark(this)
+        val word = Ui.text(this, "talk", 20, Ui.INK, true)
+        val hint = Ui.text(this, "", 13, Ui.INK)
+        val talk = Ui.row(this, mark.at(dp(this, 44), dp(this, 44)), Ui.column(this, word, hint.at(top = 3)).at(0, weight = 1f, start = 14)).apply {
+            background = Ui.cut(context, Ui.PAPER, size = 18); setPadding(dp(context, 14), dp(context, 12), dp(context, 16), dp(context, 12)); contentDescription = "talk"
+            pressable { performHapticFeedback(HapticFeedbackConstants.CONFIRM); if (hasPerm(RECORD_AUDIO)) Voice.toggle() else requestPermissions(arrayOf(RECORD_AUDIO), 1) }
+        }
+        val stop = Ui.button(this, "stop job", false) { Worker.stop("stopped") }
+        val mute = Ui.button(this, "mute", false) { Hub.muted.value = !Hub.muted.value }
+        val foot = Ui.row(this, talk.at(0, weight = 1f), mute.at(WRAP_CONTENT, MATCH_PARENT, start = 8), stop.at(WRAP_CONTENT, MATCH_PARENT, start = 8)).apply { setPadding(dp(context, 20), dp(context, 4), dp(context, 20), dp(context, 16)) }
+
+        ui.launch { combine(Hub.call, Hub.task, Hub.muted) { c, t, m -> Triple(c, t, m) }.collect { (c, t, m) ->
+            state.text = when {
+                t.isNotEmpty() -> "doing: $t"
+                c == Call.JOINING -> "joining the call"
+                c == Call.SPEAKING -> "talking"
+                c == Call.THINKING -> "thinking"
+                c != Call.OFF -> if (m) "on a call, you are muted" else "listening"
+                HandService.it == null -> "needs one switch before it can help"
+                else -> "ready"
+            }
+            word.text = if (c == Call.OFF) "talk" else "end call"
+            talk.contentDescription = word.text
+            hint.text = if (c == Call.OFF) "live call, works over every app" else if (Voice.using == "phonic") "phonic is on the line" else "gemini is on the line"
+            mute.visibility = if (c == Call.OFF) View.GONE else View.VISIBLE; mute.text = if (m) "unmute" else "mute"
+            stop.visibility = if (t.isEmpty()) View.GONE else View.VISIBLE
+            mark.invalidate()
+        } }
+        ui.launch { Hub.chat_version.collect {
+            chat.update(); empty.visibility = if (chat.count == 0 && HandService.it != null) View.VISIBLE else View.GONE
+            val f = synchronized(Hub.attached) { Hub.attached.filter { !it.told } }
+            files.visibility = if (f.isEmpty()) View.GONE else View.VISIBLE
+            files.text = "with " + f.joinToString { it.name } + "  (tap to remove)"
+        } }
+        ui.launch { Hub.ask.collect { a ->
+            asking.removeAllViews()
+            if (a != null) asking.addView(Ui.column(this@MainActivity, Ui.text(this@MainActivity, a.text, 16, bold = true),
+                if (a.yes_no) Ui.row(this@MainActivity, Ui.button(this@MainActivity, "no", false) { Hub.typed("no") }.at(0, weight = 1f), Ui.button(this@MainActivity, "yes") { Hub.typed("yes") }.at(0, weight = 1f, start = 8)).at(top = 12)
+                else Ui.text(this@MainActivity, "type your answer below", 14, Ui.QUIET).at(top = 6)).apply { background = Ui.cut(context, Ui.INK, Ui.PAPER, 12); val p = dp(context, 16); setPadding(p, p, p, p) }.at())
+        } }
+        return Ui.column(this, head.at(), steps.at(), middle.at(h = 0, weight = 1f), asking.at(), files.at(start = 20, end = 20), type.at(), foot.at())
+    }
+
+    private fun examples() = Ui.column(this, Ui.text(this, "try one", 14, Ui.QUIET).at(bottom = 8)).apply {
+        setPadding(dp(context, 20), dp(context, 12), dp(context, 20), 0)
+        for (t in listOf("turn the torch on", "read me my latest notifications", "open settings and tell me how much storage is left", "find the last pdf i downloaded and sum it up"))
+            addView(Ui.text(context, t, 16).apply { background = Ui.cut(context, Ui.RAISED, Ui.EDGE); minHeight = dp(context, 52); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(context, 16), dp(context, 12), dp(context, 16), dp(context, 12)); pressable { Hub.typed(t) } }.at(top = 8))
+    }
+
+    private inner class Chat : BaseAdapter() {
+        private var lines = emptyList<Line>()
+        fun update() { lines = Hub.lines(); notifyDataSetChanged() }
+        override fun getCount() = lines.size
+        override fun getItem(i: Int) = lines[i]
+        override fun getItemId(i: Int) = i.toLong()
+        override fun getViewTypeCount() = 3
+        override fun getItemViewType(i: Int) = when (lines[i].who) { 'e' -> 0; 'h' -> 1; else -> 2 }
+        override fun areAllItemsEnabled() = false
+        override fun isEnabled(i: Int) = false
+        override fun getView(i: Int, old: View?, p: ViewGroup): View {
+            val c = p.context
+            val v = old ?: when (getItemViewType(i)) {
+                0 -> FrameLayout(c).apply { setPadding(dp(c, 48), dp(c, 14), 0, dp(c, 4)); addView(Ui.text(c, "", 16, Ui.INK).apply { background = Ui.cut(c, Ui.PAPER); setPadding(dp(c, 14), dp(c, 10), dp(c, 14), dp(c, 10)) }, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.END)) }
+                1 -> FrameLayout(c).apply { setPadding(0, dp(c, 10), dp(c, 24), dp(c, 6)); addView(Ui.text(c, "", 16).apply { setTextIsSelectable(true) }) }
+                else -> FrameLayout(c).apply { setPadding(0, dp(c, 3), dp(c, 24), dp(c, 3)); addView(Ui.text(c, "", 13, Ui.QUIET)) }
+            }
+            ((v as FrameLayout).getChildAt(0) as TextView).text = if (getItemViewType(i) == 2) "/  " + lines[i].text else lines[i].text
+            return v
+        }
+    }
+
+    // ---- first run ----
+
+    private class Step(val name: String, val why: String, val must: Boolean, val done: Boolean, val go: () -> Unit)
+
+    @SuppressLint("BatteryLife")
+    private fun setup() {
+        val here = Uri.parse("package:$packageName")
+        val all = listOf(
+            Step("let hand use the screen", "turn on \"hand\" in the list that opens. if it is grey, tap help below.", true, HandService.it != null) {
+                val me = ComponentName(this, HandService::class.java).flattenToString()
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).putExtra(":settings:fragment_args_key", me).putExtra(":settings:show_fragment_args", Bundle().apply { putString(":settings:fragment_args_key", me) }))
+            },
+            Step("microphone", "so you can talk to it", true, hasPerm(RECORD_AUDIO)) { ask_for(RECORD_AUDIO) },
+            Step("notifications", "so it can tell you when a job is done", false, hasPerm(POST_NOTIFICATIONS)) { ask_for(POST_NOTIFICATIONS) },
+            Step("contacts and calls", "\"call mum\" works at once", false, hasPerm(READ_CONTACTS) && hasPerm(CALL_PHONE)) { ask_for(READ_CONTACTS, CALL_PHONE) },
+            Step("files", "so it can find and read your files", false, Environment.isExternalStorageManager()) { startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, here)) },
+            Step("keep running", "stops android from killing long jobs", false, getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, here)) },
+        )
+        steps.removeAllViews()
+        val left = all.filter { !it.done && !(!it.must && Cfg.p.getBoolean("skip_setup", false)) }
+        steps.visibility = if (left.isEmpty()) View.GONE else View.VISIBLE
+        Hub.chat_version.value++
+        val next = left.firstOrNull() ?: return
+        // one step at a time, biggest first, with progress in plain sight
+        steps.addView(Ui.text(this, "set up: ${all.count { it.done }} of ${all.size} done", 14, Ui.QUIET).at(top = 12, bottom = 8))
+        steps.addView(Ui.column(this, Ui.text(this, next.name, 20, bold = true), Ui.text(this, next.why, 16, Ui.QUIET).at(top = 6), Ui.button(this, "turn on", tap = next.go).at(top = 16)).apply {
+            background = Ui.cut(context, Ui.RAISED, Ui.EDGE, 14); val p = dp(context, 16); setPadding(p, p, p, p)
+            if (next.must && HandService.it == null) addView(Ui.button(context, "help, the switch is grey", false) { help() }.at(top = 8))
+            if (!next.must) addView(Ui.button(context, "skip the rest", false) { Cfg.p.edit().putBoolean("skip_setup", true).apply(); setup() }.at(top = 8))
+        }.at())
+    }
+
+    private fun help() {
+        steps.removeAllViews()
+        steps.addView(Ui.column(this,
+            Ui.text(this, "android blocks this switch for apps not from the play store. to allow it:", 16),
+            Ui.text(this, "1.  tap the grey switch once and close the warning\n2.  tap \"open app info\" below\n3.  tap the three dots at the top right\n4.  tap \"allow restricted settings\"\n5.  come back and turn hand on", 16).at(top = 12),
+            Ui.button(this, "open app info") { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }.at(top = 16),
+            Ui.button(this, "back", false) { setup() }.at(top = 8)).apply { background = Ui.cut(context, Ui.RAISED, Ui.EDGE, 14); val p = dp(context, 16); setPadding(p, p, p, p) }.at())
+    }
+
+    private fun ask_for(vararg p: String) {
+        val stuck = p.any { !hasPerm(it) && Cfg.p.getBoolean("asked_$it", false) && !shouldShowRequestPermissionRationale(it) }
+        if (stuck) startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        else { Cfg.p.edit().apply { p.forEach { putBoolean("asked_$it", true) } }.apply(); requestPermissions(p, 0) }
+    }
+
+    override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) { setup(); if (code == 1 && hasPerm(RECORD_AUDIO)) Voice.join() }
+
+    // ---- settings ----
+
+    private fun show_settings() {
+        in_settings = true
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
+        val c = this
+        val col = Ui.column(c).apply { setPadding(dp(c, 20), 0, dp(c, 20), dp(c, 40)) }
+        fun title(t: String) = col.addView(Ui.text(c, t, 20, bold = true).at(top = 32, bottom = 4))
+        fun say(t: String) = col.addView(Ui.text(c, t, 14, Ui.QUIET).at(top = 4))
+        fun field(name: String, value: String, secret: Boolean = false, lines: Int = 1, save: (String) -> Unit) {
+            col.addView(Ui.text(c, name, 14, Ui.QUIET).at(top = 14, bottom = 6))
+            col.addView(Ui.field(c, name, value, secret, lines).apply { hint = ""; addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, d: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, d: Int) = Unit
+                override fun afterTextChanged(s: Editable) = save(s.toString())
+            }) }.at())
+        }
+        fun flip(name: String, why: String, on: Boolean, save: (Boolean) -> Unit) = col.addView(Ui.row(c, Ui.column(c, Ui.text(c, name), Ui.text(c, why, 14, Ui.QUIET).at(top = 3)).at(0, weight = 1f, end = 12), Ui.Toggle(c, on, name, save).apply { flip(on) }).at(top = 16))
+
+        title("live voice")
+        val pair = Ui.row(c)
+        fun choose() {
+            pair.removeAllViews()
+            for ((id, name, why) in listOf(Triple("gemini", "gemini", "free, sees pictures"), Triple("phonic", "phonic", "best at tools, uses credits"))) {
+                val on = Cfg.voice == id; val ink = if (on) Ui.INK else Ui.PAPER
+                pair.addView(Ui.column(c, Ui.text(c, name, 18, ink, true), Ui.text(c, why, 13, if (on) Ui.INK else Ui.QUIET).at(top = 4)).apply {
+                    background = if (on) Ui.cut(c, Ui.PAPER) else Ui.cut(c, Ui.RAISED, Ui.EDGE); setPadding(dp(c, 14), dp(c, 14), dp(c, 14), dp(c, 14)); isSelected = on
+                    pressable { if (Hub.call.value != Call.OFF) Voice.hang_up(); Cfg.voice = id; choose() }
+                }.at(0, MATCH_PARENT, 1f, start = if (id == "phonic") 8 else 0))
+            }
+        }
+        choose(); col.addView(pair.at(top = 8)); say("if one drops or runs out, the other takes over by itself.")
+        field("gemini key", Cfg.gemini_key, true) { Cfg.gemini_key = it }
+        field("gemini model", Cfg.gemini_model) { Cfg.gemini_model = it }
+        field("gemini voice", Cfg.gemini_voice) { Cfg.gemini_voice = it }
+        field("phonic key", Cfg.phonic_key, true) { Cfg.phonic_key = it }
+        field("phonic model", Cfg.phonic_model) { Cfg.phonic_model = it }
+        field("phonic voice", Cfg.phonic_voice) { Cfg.phonic_voice = it }
+
+        title("brain"); say("does the tapping, reading and long jobs. any openai-style server works.")
+        field("address", Cfg.brain_url) { Cfg.brain_url = it }
+        field("key", Cfg.brain_key, true) { Cfg.brain_key = it }
+        field("model", Cfg.brain_model) { Cfg.brain_model = it }
+        field("thinking (low, medium, high, or empty)", Cfg.brain_effort) { Cfg.brain_effort = it }
+        val checked = Ui.text(c, "", 14, Ui.QUIET)
+        col.addView(Ui.button(c, "check all three", false) { check(checked) }.at(top = 16)); col.addView(checked.at(top = 8))
+
+        title("how it acts")
+        flip("ask before paying or deleting", "it stops and waits for your yes", Cfg.guard) { Cfg.guard = it }
+        flip("floating button", "tap for quick buttons, hold to talk", Cfg.orb) { Cfg.orb = it; HandService.it?.orb?.refresh() }
+        flip("show its words", "one line beside the floating button", Cfg.captions) { Cfg.captions = it }
+
+        title("about you")
+        field("your name", Cfg.owner) { Cfg.owner = it }
+        field("things it should always know", Cfg.facts, lines = 8) { Cfg.facts = it }
+
+        title("chat")
+        var sure = false
+        col.addView(Ui.button(c, "clear chat", false) { }.apply { pressable { if (!sure) { sure = true; text = "tap again to clear it" } else { Hub.clear(); Worker.forget(); text = "cleared"; sure = false } } }.at(top = 12))
+
+        val head = Ui.row(c, Ui.icon(c, R.drawable.ic_back, "back") { show_home() }, Ui.text(c, "settings", 24, bold = true).at(0, weight = 1f, start = 4), Ui.text(c, "saves as you type", 13, Ui.QUIET).at(WRAP_CONTENT, end = 20)).apply { setPadding(dp(c, 8), dp(c, 8), 0, dp(c, 4)) }
+        swap(Ui.column(c, head.at(), ScrollView(c).apply { addView(col); isVerticalScrollBarEnabled = false }.at(h = 0, weight = 1f)))
+    }
+
+    /** Tries each key for real and says what to do if one fails. */
+    private fun check(out: TextView) = ui.launch {
+        val rows = linkedMapOf("brain" to "checking", "gemini" to "checking", "phonic" to "checking")
+        fun show() { out.text = rows.entries.joinToString("\n") { "${it.key}: ${it.value}" } }
+        show()
+        suspend fun go(name: String, f: suspend () -> Unit) { val t = System.nanoTime(); val r = withContext(Dispatchers.IO) { runCatching { f() } }; rows[name] = r.fold({ "works, %.1f s".format((System.nanoTime() - t) / 1e9) }, { "failed. ${it.message?.take(120)}" }); show() }
+        fun get(url: String, head: Pair<String, String>) = Hub.http.newCall(Request.Builder().url(url).header(head.first, head.second).build()).execute().use { if (!it.isSuccessful) error("check the key (${it.code})") }
+        launch { go("brain") { Brain.chat(JSONArray().put(org.json.JSONObject().put("role", "user").put("content", "Reply with: ok")), null) } }
+        launch { go("gemini") { get("https://generativelanguage.googleapis.com/v1beta/models/${Cfg.gemini_model}", "x-goog-api-key" to Cfg.gemini_key) } }
+        launch { go("phonic") { get("https://api.phonic.ai/v1/voices?model=${Cfg.phonic_model}", "Authorization" to "Bearer ${Cfg.phonic_key}") } }
+    }
+}

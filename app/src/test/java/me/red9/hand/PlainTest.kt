@@ -1,0 +1,81 @@
+package me.red9.hand
+
+import android.graphics.Rect
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PlainTest {
+    private val apps = listOf("WhatsApp", "WhatsApp Business", "YouTube", "YouTube Music", "Settings", "Calculator", "X", "Phone", "Photos", "Gmail", "Google Maps")
+
+    @Test fun spoken_app_names_find_the_right_app() {
+        for ((q, want) in listOf("whatsapp" to "WhatsApp", "whats app" to "WhatsApp", "watsapp" to "WhatsApp", "you tube" to "YouTube", "youtube music" to "YouTube Music", "the settings app" to "Settings", "maps" to "Google Maps", "x" to "X", "calculater" to "Calculator", "phone" to "Phone"))
+            assertEquals(q, want, Match.best(q, apps))
+        assertNull(Match.best("netflix", apps))
+    }
+
+    @Test fun links_are_not_apps() {
+        for (l in listOf("https://bbc.com/news", "bbc.com", "docs.google.com/x", "tel:123", "market://details?id=a")) assertTrue(l, Match.is_link(l))
+        for (l in listOf("whatsapp", "google maps", "wifi settings", "x")) assertFalse(l, Match.is_link(l))
+    }
+
+    @Test fun times() {
+        assertEquals(Triple(7, 30, "gym"), Match.clock("07:30 gym"))
+        assertEquals(Triple(18, 5, ""), Match.clock("6:05 pm"))
+        assertEquals(Triple(0, 0, ""), Match.clock("12am"))
+        assertNull(Match.clock("soon"))
+        assertEquals(600, Match.seconds("10 minutes")); assertEquals(5400, Match.seconds("1h 30m")); assertEquals(90, Match.seconds("90 seconds")); assertEquals(300, Match.seconds("5"))
+        assertNull(Match.seconds("a while"))
+    }
+
+    @Test fun sloppy_numbers_and_switches() {
+        for (v in listOf<Any>(5, 5.0, "5", "[5]", "item 5")) assertEquals(5, Match.number(v))
+        assertNull(Match.number(null)); assertNull(Match.number("send"))
+        assertTrue(Match.truth("true")); assertTrue(Match.truth(1)); assertFalse(Match.truth(null)); assertFalse(Match.truth("false"))
+    }
+
+    @Test fun asks_before_money_and_loss_only() {
+        assertEquals('m', Match.risk("button", "Pay now", "order my usual"))
+        assertEquals('m', Match.risk("button", "Transfer", "send tunde 5k"))
+        assertEquals('d', Match.risk("button", "Delete chat", "tidy up my phone"))
+        assertNull(Match.risk("button", "Delete", "delete the last photo"))
+        assertNull(Match.risk("button", "Send", "text mum hi"))
+        assertNull(Match.risk("text", "Pay now", "x"))
+        assertNull(Match.risk("button", "Play", "x")); assertNull(Match.risk("item", "Display", "x"))
+    }
+
+    @Test fun web_pages_become_plain_text() = assertEquals("Hi & bye\nnext", Match.plain("<head><title>x</title></head><p>Hi &amp; <b>bye</b></p><script>var a=1</script><div>next</div>"))
+
+    // ---- the screen list every model reads ----
+
+    private val full = Rect()
+    private fun bit(kind: String, words: String = "", act: Boolean = false, kids: List<Bit> = emptyList(), state: String = "", id: String = "", scrolls: String = "", value: String? = null) = Bit(kind, words, state, id, Rect(), act, scrolls, null, kids, value)
+    private fun page(vararg b: Bit) = Page(full).run { b.forEach { add(it) }; done("app", emptyList(), false) }
+
+    @Test fun a_row_is_one_line_with_its_words_joined() {
+        val s = page(bit("item", act = true, kids = listOf(bit("text", "Mummy"), bit("text", "ok thank you"), bit("text", "9:41 PM"))))
+        assertEquals("[1] item \"Mummy · ok thank you · 9:41 PM\"", s.text)
+        assertEquals(1, s.items.size)
+    }
+
+    @Test fun buttons_inside_a_row_keep_their_own_number() {
+        val s = page(bit("item", act = true, kids = listOf(bit("text", "Wi-Fi"), bit("switch", "", act = true, state = "ON", id = "switchWidget"))))
+        assertEquals("[1] item \"Wi-Fi\"\n[2] switch (no name, called \"switch widget\" inside the app, top left) — ON", s.text)
+    }
+
+    @Test fun a_field_with_no_name_uses_the_label_inside_it() =
+        assertEquals("[1] field \"Company\" = \"Mum\"", page(bit("field", act = true, value = "Mum", kids = listOf(bit("text", "Company")))).text)
+
+    @Test fun fields_show_what_is_in_them() {
+        assertEquals("[1] field \"Message\" (empty)", page(bit("field", "Message", act = true, value = "")).text)
+        assertEquals("[1] field \"Search\" = \"cats\" — cursor is here", page(bit("field", "Search", act = true, value = "cats", state = "cursor is here")).text)
+    }
+
+    @Test fun says_when_there_is_more_below() = assertTrue(page(bit("text", scrolls = "more", kids = listOf(bit("text", "a")))).text.endsWith("(there is more: scroll down to see it)"))
+
+    @Test fun huge_screens_are_cut() = assertTrue(page(*Array(2000) { bit("text", "line number $it with some words") }).text.length < 9400)
+
+    @Test fun numbers_match_positions() = page(bit("button", "A", true), bit("text", "b"), bit("button", "C", true)).items.forEachIndexed { i, it -> assertEquals(i + 1, it.n) }
+}
