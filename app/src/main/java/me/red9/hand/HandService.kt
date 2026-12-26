@@ -201,11 +201,16 @@ class HandService : AccessibilityService() {
         runCatching { startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) }.onFailure { Hub.note("android would not let the call run in the background: ${it.message}") }
     }
 
-    /** A buzz and a banner for questions and results, unless Ed is already on the call. */
+    /** A buzz and a banner for questions and results. Quiet when Ed can already see the words, nothing when he is on the call or in the app. */
     fun tell_ed(text: String) {
-        if (Hub.call.value != Call.OFF || !hasPerm(android.Manifest.permission.POST_NOTIFICATIONS)) return
-        val n = Notification.Builder(this, "ask").setSmallIcon(R.drawable.ic_note).setContentTitle("hand").setContentText(text)
+        val looking = getSystemService(PowerManager::class.java).isInteractive && !locked()
+        if (Hub.call.value != Call.OFF || looking && Hub.app_open.value || !hasPerm(android.Manifest.permission.POST_NOTIFICATIONS)) return
+        val on_screen = looking && Cfg.orb && (Cfg.captions || Hub.ask.value != null)
+        if (on_screen) buzz()
+        val n = Notification.Builder(this, if (on_screen) "call" else "ask").setSmallIcon(R.drawable.ic_note).setContentTitle("hand").setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text)).setAutoCancel(true).setContentIntent(open_app()).build()
         getSystemService(NotificationManager::class.java).notify(2, n)
     }
+
+    fun untell() = getSystemService(NotificationManager::class.java).cancel(2)
 }

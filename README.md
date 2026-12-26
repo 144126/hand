@@ -65,5 +65,6 @@ First run: turn on "hand" under accessibility. If the switch is grey, open the a
 ## Good to know
 
 - Everything on the screen while it works goes to the model you picked. Google may use what goes through a free Gemini key to improve its products.
+- It tells Android it is an accessibility tool. Without that, Android hides permission pop-ups and some other screens from it. That is fine for your own phone, but the Play Store would not accept it.
 - It cannot get past a PIN, a fingerprint or an app that blocks screen readers. It asks you to do that part.
 - Test builds listen for `adb shell am broadcast -n me.red9.hand/.Poke --es say "turn the torch on"`. Release builds do not.

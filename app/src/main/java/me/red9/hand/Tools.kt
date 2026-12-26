@@ -26,6 +26,7 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
     private var shown: Screen = Screen("", "", emptyList(), 0, false)
     private var paid_ok_at = 0L
     private val denied = HashSet<String>()
+    private var find_up = "" // a long search that ran out of time on its way back up
 
     /** Call once per model turn, before running its tool calls. */
     fun freeze() { shown = h.seen }
@@ -98,12 +99,13 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
                 h.look()
                 if (hit() == null) h.jump(q)
                 val stop = SystemClock.uptimeMillis() + 40_000
-                var down = 0
-                while (hit() == null && down < 60 && SystemClock.uptimeMillis() < stop && h.scroll("down", null)) down++
-                var up = 0 // the list may have opened in the middle
-                while (hit() == null && up < down + 60 && SystemClock.uptimeMillis() < stop && h.scroll("up", null)) up++
+                fun time() = SystemClock.uptimeMillis() < stop
+                if (find_up != q) while (hit() == null && time() && h.scroll("down", null)) Unit
+                if (hit() == null && time()) { find_up = q; while (hit() == null && time() && h.scroll("up", null)) Unit } // the list may have opened in the middle
                 val it = hit()
-                screen(if (it != null) "Found it: [${it.n}] ${name(it)}." else "\"$q\" is nowhere in this list. Try other words, a search box, or another page.", it != null)
+                val more = it == null && !time()
+                if (!more) find_up = ""
+                screen(when { it != null -> "Found it: [${it.n}] ${name(it)}."; more -> "This list is very long and “$q” has not shown up yet. Call find(\"$q\") again to carry on from here."; else -> "“$q” is nowhere in this list. Try other words, a search box, or another page." }, it != null || more)
             }
         },
         Tool("read_all", "Read a whole page, article or chat in one go. Always use this when the question is about what something says.", listOf(P("direction", "string", "down for pages, up for older chat messages.", need = false, options = listOf("down", "up")))) { a ->
@@ -170,7 +172,7 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
         web,
         Tool("files", "Find or read files on the phone. Give a full path to read that file (text, PDF, Word, Excel, picture), or a few words from its name to find it.", listOf(P("path_or_name", "string", "A path like /storage/emulated/0/Download/cv.pdf, or words from the name."))) { a ->
             val q = a.optString("path_or_name").trim()
-            step("files: ${q.takeLast(60)}")
+            step(if ('/' in q) "opening ${q.substringAfterLast('/').takeLast(60)}" else "looking for ${q.take(60)}")
             if ('/' in q) ph.read_file(q) else Out(ph.find_files(q))
         },
         Tool("ask", "Ask the user one short question and wait for the answer. Only for a choice that truly is theirs, or a password or unlock only they can do.", listOf(P("question", "string", "One short question."))) { a ->

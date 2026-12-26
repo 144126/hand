@@ -55,6 +55,7 @@ class Orb(private val s: HandService) {
     private var strip_at: LayoutParams? = null
     private var tall = false
     private var touched_at = 0L
+    private var follow = false // spoken words are coming in, so stay at the end
     private val shown = LinkedHashMap<View, LayoutParams>()
 
     init {
@@ -63,7 +64,7 @@ class Orb(private val s: HandService) {
         mark_at.y = Cfg.orb_y.toIntOrNull()?.coerceIn(0, b.height() - size) ?: (b.height() * 2 / 5)
         mark.setOnTouchListener(Drag())
         ui.launch { combine(Hub.app_open, Hub.call, Hub.task) { open, _, _ -> open }.collect { open -> if (open || !Cfg.orb) { close_all(); drop(mark) } else { put(mark, mark_at); awake() }; mark.invalidate() } }
-        ui.launch { Hub.caption.collectLatest { caption(it); delay(9000); if (Hub.call.value == Call.OFF && Hub.task.value.isEmpty()) hide_strip() } }
+        ui.launch { Hub.caption.collectLatest { caption(it); if (!follow) roll(); delay(9000); if (Hub.call.value == Call.OFF && Hub.task.value.isEmpty()) hide_strip() } }
         ui.launch { combine(Hub.call, Hub.task) { c, t -> c != Call.OFF || t.isNotEmpty() }.collect { live -> if (!live && Hub.caption.value.isEmpty()) hide_strip(); if (menu != null) open_menu() } }
         ui.launch { combine(Hub.ask, Hub.app_open) { a, open -> a.takeIf { !open } }.collect(::question) }
         ui.launch { Hub.problem.collect { if (it.isNotEmpty()) caption(it) } }
@@ -214,9 +215,17 @@ class Orb(private val s: HandService) {
             }
             strip = this
         }
-        if (strip_text.text.toString() != t) strip_text.text = t
+        val old = strip_text.text.toString()
+        if (old != t) { follow = old.isNotEmpty() && t.startsWith(old); strip_text.text = t; if (!follow) sv.scrollTo(0, 0) }
         if (sv !in shown) place_strip()
-        if (SystemClock.uptimeMillis() - touched_at > 4000) sv.post { sv.smoothScrollTo(0, strip_text.height) }
+        if (follow && SystemClock.uptimeMillis() - touched_at > 4000) sv.post { sv.smoothScrollTo(0, strip_text.height) }
+    }
+
+    /** Words that arrive all at once roll by a line at a time, at reading speed. Spoken words just keep up with the voice. */
+    private suspend fun roll() {
+        val sv = strip ?: return
+        delay(300)
+        while (sv in shown && sv.canScrollVertically(1)) { delay(1700); if (SystemClock.uptimeMillis() - touched_at > 4000) sv.smoothScrollBy(0, strip_text.lineHeight) }
     }
 
     private fun place_strip() {
@@ -229,7 +238,6 @@ class Orb(private val s: HandService) {
         p.x = if (right_side()) gap else mark_at.x + size + gap
         p.y = (mark_at.y + (size - (one + dp(s, 16))) / 2).coerceAtMost(s.display_box().height() - h - dp(s, 32))
         put(sv, p)
-        sv.post { sv.scrollTo(0, strip_text.height) }
     }
 
     // ---- a question only Ed can answer ----

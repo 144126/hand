@@ -160,6 +160,7 @@ object Voice {
     private val waiting = ArrayDeque<String>()
     private var ed_line = StringBuilder()
     private var my_line = StringBuilder()
+    @Volatile private var typed_line = ""
     private var hushed = false // muted by a phone call, not by Ed
     private var mode_watch: AudioManager.OnModeChangedListener? = null
 
@@ -240,6 +241,7 @@ object Voice {
 
     fun heard(t: String) {
         if (t.isBlank() && ed_line.isEmpty()) return
+        if (typed_line.isNotEmpty() && t.trim().startsWith(typed_line)) { typed_line = ""; return } // phonic reads typed words back to us; they are in the chat already
         if (my_line.isNotEmpty()) write_down()
         Hub.ed_at = System.currentTimeMillis()
         ed_line.append(t)
@@ -277,6 +279,7 @@ object Voice {
     // ---- what we tell the voice ----
 
     fun typed(text: String) {
+        typed_line = text.trim()
         val pics = ArrayList<ByteArray>(); val names = ArrayList<String>()
         synchronized(Hub.attached) { Hub.attached.filter { !it.told }.forEach { it.jpeg?.let(pics::add); names += "${it.name} (saved at ${it.path})"; if (it.jpeg != null) it.told = true } }
         interrupted()

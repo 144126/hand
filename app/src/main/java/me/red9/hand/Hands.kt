@@ -186,7 +186,8 @@ class Hands(private val s: HandService, private val eyes: Eyes) {
         return "The text may not have gone in. Check the field on the new screen before going on."
     }
 
-    private fun squash(t: String) = t.filterNot { it.isWhitespace() || it == '\u200b' }
+    /** Boxes tidy what goes in: 08031234567 becomes 0803 123 4567, 5000 becomes 5,000. Compare only what was really typed. */
+    private fun squash(t: String) = t.filter(Char::isLetterOrDigit).ifEmpty { t.filterNot(Char::isWhitespace) }
 
     /** Enter, search, send or go: whatever the keyboard's action key would do. */
     fun enter(): Boolean {

@@ -140,6 +140,7 @@ object Hub {
             withTimeoutOrNull(15 * 60_000L) { a.answer.await() } ?: "no answer"
         } finally {
             if (ask.value === a) ask.value = null
+            HandService.it?.untell()
         }
     }
 

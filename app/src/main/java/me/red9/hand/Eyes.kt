@@ -110,7 +110,8 @@ class Eyes(private val s: HandService) {
         if (n.isEditable) {
             words = hint.ifEmpty { desc.ifEmpty { n.labeledBy?.text?.toString().orEmpty() } }
             value = if (n.isShowingHintText || text == hint) "" else if (n.isPassword) "•".repeat(text.length) else text
-        } else words = if (text.isNotEmpty() && desc.isNotEmpty() && desc != text && !desc.contains(text)) "$text ($desc)" else text.ifEmpty { desc }
+        } else words = (if (text.isNotEmpty() && desc.isNotEmpty() && desc != text && !desc.contains(text)) "$text ($desc)" else text.ifEmpty { desc })
+            .ifEmpty { if (act && web == 0 && kids.none(::worded)) clipped(n) else "" }
 
         val state = buildList {
             if (n.isCheckable) add(if (kind == "option") (if (n.isChecked) "chosen" else "not chosen") else if (n.isChecked) "ON" else "OFF")
@@ -160,6 +161,18 @@ class Eyes(private val s: HandService) {
         if (ok(n)) return n
         for (i in 0 until n.childCount) n.getChild(i)?.let { first(it, d + 1, budget, ok) }?.let { return it }
         return null
+    }
+
+    private fun worded(b: Bit): Boolean = b.words.isNotEmpty() || b.kids.any(::worded)
+
+    /** A row half off the edge of a list: its words are out of sight, but it still has them. */
+    private fun clipped(n: AccessibilityNodeInfo): String {
+        val got = LinkedHashSet<String>()
+        fun go(x: AccessibilityNodeInfo, d: Int) {
+            for (i in 0 until x.childCount) { val c = x.getChild(i) ?: continue; if (got.size > 2) return; (c.text ?: c.contentDescription)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(got::add); if (d < 5) go(c, d + 1) }
+        }
+        go(n, 0)
+        return got.joinToString(" · ")
     }
 
     private companion object { val ROLE = Regex(" (visited|\\d)$") }
