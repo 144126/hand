@@ -217,12 +217,18 @@ class MainActivity : Activity() {
         steps.visibility = if (left.isEmpty()) View.GONE else View.VISIBLE
         Hub.chat_version.value++
         val next = left.firstOrNull() ?: return
-        // one step at a time, biggest first, with progress in plain sight
+        // one step at a time, with progress in plain sight. what it cannot work without is big; the rest is one row
+        if (!next.must) {
+            val p = dp(this, 12)
+            steps.addView(Ui.row(this, Ui.column(this, Ui.text(this, next.name, 16, bold = true), Ui.text(this, next.why, 14, Ui.QUIET).at(top = 3)).at(0, weight = 1f, end = 8),
+                Ui.button(this, "turn on", tap = next.go).at(WRAP_CONTENT), Ui.icon(this, R.drawable.ic_shut, "skip the rest") { Cfg.p.edit().putBoolean("skip_setup", true).apply(); setup() })
+                .apply { background = Ui.cut(context, Ui.RAISED, Ui.EDGE, 14); setPadding(dp(context, 16), p, dp(context, 4), p) }.at(top = 12))
+            return
+        }
         steps.addView(Ui.text(this, "set up: ${all.count { it.done }} of ${all.size} done", 14, Ui.QUIET).at(top = 12, bottom = 8))
         steps.addView(Ui.column(this, Ui.text(this, next.name, 20, bold = true), Ui.text(this, next.why, 16, Ui.QUIET).at(top = 6), Ui.button(this, "turn on", tap = next.go).at(top = 16)).apply {
             background = Ui.cut(context, Ui.RAISED, Ui.EDGE, 14); val p = dp(context, 16); setPadding(p, p, p, p)
             if (next.must && HandService.it == null) addView(Ui.button(context, "help, the switch is grey", false) { help() }.at(top = 8))
-            if (!next.must) addView(Ui.button(context, "skip the rest", false) { Cfg.p.edit().putBoolean("skip_setup", true).apply(); setup() }.at(top = 8))
         }.at())
     }
 

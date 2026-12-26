@@ -11,6 +11,7 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Process
 import android.util.Base64
+import android.util.Log
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -50,7 +51,7 @@ abstract class Live(val sees: Boolean) : WebSocketListener() {
     fun close() { ready = false; ws?.close(1000, null); ws = null }
     protected fun send(o: JSONObject) { ws?.send(o.toString()) }
 
-    override fun onOpen(webSocket: WebSocket, response: Response) { hello()?.let(::send) }
+    override fun onOpen(webSocket: WebSocket, response: Response) { hello()?.let { if (BuildConfig.DEBUG) java.io.File(Hub.dir, "hello-${javaClass.simpleName}.json").writeText(it.toString()); send(it) } }
     override fun onMessage(webSocket: WebSocket, text: String) = take(webSocket, text)
     override fun onMessage(webSocket: WebSocket, bytes: ByteString) = take(webSocket, bytes.utf8())
     private fun take(w: WebSocket, t: String) { if (w === ws) runCatching { got(JSONObject(t)) }.onFailure { why = it.message.orEmpty() } }
@@ -70,7 +71,9 @@ class Gemini(private val tools: List<Tool>) : Live(sees = true) {
             .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
                 .put("speechConfig", JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", Cfg.gemini_voice)))))
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", Voice.prompt()))))
-            .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", Tools.gemini(tools))).put(JSONObject().put("googleSearch", JSONObject())))
+            .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", Tools.gemini(tools)))) // google's own search is refused on free keys
+            // people pause in the middle of a sentence: wait a little before taking the turn
+            .put("realtimeInputConfig", JSONObject().put("automaticActivityDetection", JSONObject().put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW").put("silenceDurationMs", 700)))
             .put("inputAudioTranscription", JSONObject()).put("outputAudioTranscription", JSONObject())
             // a small memory window keeps answers fast and stays inside the free limit of 65k tokens a minute
             .put("contextWindowCompression", JSONObject().put("triggerTokens", "24000").put("slidingWindow", JSONObject().put("targetTokens", "9000")))
@@ -131,7 +134,7 @@ class Phonic(private val tools: List<Tool>) : Live(sees = false) {
     override fun got(m: JSONObject) {
         when (m.optString("type")) {
             "conversation_created" -> { talk = m.optString("conversation_id"); Voice.joined(this) }
-            "ready_to_start_conversation" -> if (talk.isNotEmpty()) Voice.joined(this)
+            "ready_to_start_conversation" -> Voice.joined(this)
             "input_text" -> Voice.heard(m.optString("text") + " ")
             "audio_chunk" -> { Voice.said(m.optString("text")); m.optString("audio").takeIf { it.isNotEmpty() }?.let(Voice::speak) }
             "interrupted_response", "user_started_speaking" -> Voice.interrupted()
@@ -157,6 +160,7 @@ object Voice {
     private val waiting = ArrayDeque<String>()
     private var ed_line = StringBuilder()
     private var my_line = StringBuilder()
+    private var hushed = false // muted by a phone call, not by Ed
     private var mode_watch: AudioManager.OnModeChangedListener? = null
 
     /** The voice on this call. May differ from Ed's pick when that one is down; his pick stays. */
@@ -202,12 +206,13 @@ object Voice {
     private fun dial() { live = (if (using == "phonic") Phonic(tools) else Gemini(tools)).also { it.open() } }
 
     fun joined(l: Live) {
-        if (l !== live) return
+        if (l !== live || l.ready) return
         l.ready = true
         val again = tries > 0
         tries = 0
         Hub.call.value = Call.LISTENING
-        if (!again) Hub.add('s', "call started")
+        if (!again) { Hub.add('s', "call started"); HandService.it?.buzz() }
+        if (BuildConfig.DEBUG) Log.i("hand", "voice: joined $using")
         pump()
     }
 
@@ -262,6 +267,7 @@ object Voice {
             if (Hub.call.value == Call.LISTENING) Hub.call.value = Call.THINKING
             box!!.freeze()
             val r = box!!.run(tools, name, args)
+            if (BuildConfig.DEBUG) Log.i("hand", "voice: $name $args -> ${r.text.take(140)}")
             // the voice needs the outcome, not the whole screen
             val short = if (name == "look") r else Out(r.text.substringBefore("\n\nSCREEN NOW:"), r.pics, r.ok)
             if (l === live) l.result(id, name, short)
@@ -302,6 +308,9 @@ object Voice {
 
     // ---- sound ----
 
+    /** Test builds only: speech from a file in place of the microphone. */
+    @Volatile var fake: java.io.InputStream? = null
+
     private fun sound(start: Boolean) {
         val s = HandService.it ?: return
         val am = s.getSystemService(AudioManager::class.java)
@@ -313,8 +322,8 @@ object Voice {
             pick?.let(am::setCommunicationDevice)
             // a real phone call comes first: go silent, then come back
             mode_watch = AudioManager.OnModeChangedListener { m ->
-                if (m == AudioManager.MODE_IN_CALL || m == AudioManager.MODE_RINGTONE) Hub.muted.value = true
-                else if (m == AudioManager.MODE_NORMAL && on) { Hub.muted.value = false; am.mode = AudioManager.MODE_IN_COMMUNICATION }
+                if (m == AudioManager.MODE_IN_CALL || m == AudioManager.MODE_RINGTONE) { if (!Hub.muted.value) { hushed = true; Hub.muted.value = true } }
+                else if (m == AudioManager.MODE_NORMAL && on) { if (hushed) { hushed = false; Hub.muted.value = false }; am.mode = AudioManager.MODE_IN_COMMUNICATION }
             }.also { am.addOnModeChangedListener(s.mainExecutor, it) }
         } else {
             mode_watch?.let(am::removeOnModeChangedListener); mode_watch = null
@@ -335,11 +344,18 @@ object Voice {
         fx.forEach { it.enabled = true }
         r.startRecording()
         var told = false
+        val early = ArrayDeque<ByteArray>()
+        var next = System.nanoTime()
         while (on) {
-            val n = r.read(buf, 0, buf.size)
+            var n = if (BuildConfig.DEBUG && fake != null) 0 else r.read(buf, 0, buf.size)
+            if (BuildConfig.DEBUG) fake?.let { f -> next = maxOf(next + 40_000_000, System.nanoTime() - 200_000_000); Thread.sleep(maxOf(0, (next - System.nanoTime()) / 1_000_000)); buf.fill(0); if (f.read(buf) in 1 until buf.size) Log.i("hand", "voice: said it all"); n = buf.size }
             if (n <= 0) { if (n < 0) break; continue }
             val l = live
-            if (l?.ready != true) continue
+            if (l?.ready != true) { // still connecting: keep what he says, so he can talk straight away
+                if (!Hub.muted.value) { early.addLast(buf.copyOf(n)); if (early.size > 200) early.removeFirst() } // 8 seconds
+                continue
+            }
+            while (early.isNotEmpty()) early.removeFirst().let { l.hear(Base64.encodeToString(it, Base64.NO_WRAP)) }
             if (Hub.muted.value) {
                 if (!told) { l.quiet(); told = true }
                 if (l is Phonic) { buf.fill(0); l.hear(Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)) }
@@ -364,10 +380,15 @@ object Voice {
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).build()
         t.play()
         val slice = rate * 2 / 25
+        var hush = 0
         while (on) {
             if (flush) { flush = false; t.pause(); t.flush(); t.play(); if (Hub.call.value == Call.SPEAKING) rest() }
             val b = out.poll(160, TimeUnit.MILLISECONDS)
-            if (b == null) { if (Hub.call.value == Call.SPEAKING) rest(); continue }
+            // some voices stream silence between replies: that is not talking
+            hush = if (b == null) 9999 else if (loud(b, b.size) < 0.003f) hush + b.size / (rate * 2 / 1000) else 0
+            if (hush > 700 || hush > 0 && Hub.call.value != Call.SPEAKING) { if (Hub.call.value == Call.SPEAKING) rest(); continue }
+            if (b == null) continue
+            if (BuildConfig.DEBUG) { if (Hub.call.value != Call.SPEAKING) Log.i("hand", "voice: starts speaking"); java.io.File(Hub.dir, "out.pcm").appendBytes(b) }
             if (Hub.call.value != Call.JOINING) Hub.call.value = Call.SPEAKING
             var i = 0
             while (i < b.size && !flush && on) {
@@ -400,7 +421,7 @@ WHICH TOOL
 2. Anything else on the phone (send a message, find something in an app, change a setting, order, book, post, read a chat, use a file, any job with several steps): do_task. Put every detail in. Then say something short like "on it" and keep chatting.
 3. A job is running and they add or change something, or answer its question: tell_task. They say stop or cancel: stop_task.
 4. They ask about what is on the screen: look.
-5. A fact from the internet: search the web yourself.
+5. Weather, news or any fact you are not sure of: web. Say "let me check" first.
 Never ask which tool to use and never explain tools. If you are missing one detail that you truly need, ask for just that.
 
 NEWS FROM THE PHONE

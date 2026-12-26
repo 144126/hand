@@ -25,14 +25,14 @@ class Bit(
  */
 class Eyes(private val s: HandService) {
 
-    private class Walk(val ours: List<Rect>) { var count = 0; var loading = false }
+    private class Walk(val full: Rect, val ours: List<Rect>) { var count = 0; var hidden = 0; var loading = false }
 
     fun read(): Screen {
         val full = s.display_box()
         val out = Page(full)
         var pkg = ""
         var keyboard = false
-        val walk = Walk(s.orb?.areas().orEmpty())
+        val walk = Walk(full, s.orb?.areas().orEmpty())
         val covered = ArrayList<Rect>()
 
         for (w in s.windows) { // top window first
@@ -40,7 +40,7 @@ class Eyes(private val s: HandService) {
             when (w.type) {
                 AccessibilityWindowInfo.TYPE_INPUT_METHOD -> { keyboard = true; continue }
                 AccessibilityWindowInfo.TYPE_APPLICATION -> if (w.isInPictureInPictureMode) continue
-                AccessibilityWindowInfo.TYPE_SYSTEM -> if (b.height() < full.height() / 4) continue // status and navigation bars
+                AccessibilityWindowInfo.TYPE_SYSTEM -> if (s.is_bar(b, full)) continue
                 else -> continue // overlays, ours included
             }
             if (covered.any { it.contains(b) }) continue
@@ -71,18 +71,21 @@ class Eyes(private val s: HandService) {
         return out.done(pkg, flags, walk.loading)
     }
 
-    private fun build(n: AccessibilityNodeInfo, walk: Walk, depth: Int): Bit? {
-        if (++walk.count > 1800 || depth > 70) return null
+    private fun build(n: AccessibilityNodeInfo, walk: Walk, depth: Int, web: Int = 0): Bit? { // web: how deep inside a web page, 0 for none
+        if (walk.count > 1800 || depth > 70) return null
         val box = Rect().also(n::getBoundsInScreen)
-        if (box.isEmpty) return null
         // Only this node is skipped, never its children: some apps wrap visible boxes in a parent that says "invisible".
         // And anything wholly under our own caption or button counts as invisible too, though it is not.
-        val hidden = !n.isVisibleToUser && walk.ours.none { it.contains(box) }
+        val hidden = box.isEmpty || !n.isVisibleToUser && walk.ours.none { it.contains(box) }
+        if (hidden) {
+            // a web page keeps all its off-screen parts in the tree. its outer wrappers can look hidden while what they hold is not; deeper down, hidden is hidden
+            if (++walk.hidden > 3000 || web > 9 || web == 0 && !box.isEmpty && !Rect.intersects(box, walk.full)) return null
+        } else walk.count++
         val cls = n.className?.toString()?.substringAfterLast('.').orEmpty()
         val range = n.rangeInfo
         if (!hidden && cls == "ProgressBar" && range == null) walk.loading = true
         val kids = ArrayList<Bit>(n.childCount)
-        for (i in 0 until n.childCount) n.getChild(i)?.let { build(it, walk, depth + 1) }?.let(kids::add)
+        for (i in 0 until n.childCount) n.getChild(i)?.let { build(it, walk, depth + 1, if (web > 0 || cls == "WebView") web + 1 else 0) }?.let(kids::add)
         if (hidden) return if (kids.isEmpty()) null else Bit("text", "", "", "", box, false, "", null, kids)
 
         val role = n.extras?.getCharSequence("AccessibilityNodeInfo.roleDescription")?.toString().orEmpty()
@@ -92,7 +95,7 @@ class Eyes(private val s: HandService) {
             n.isEditable -> "field"
             slider -> "slider"
             n.isCheckable -> when { "Switch" in cls || "Toggle" in cls -> "switch"; "Radio" in cls -> "option"; else -> "checkbox" }
-            role.isNotBlank() -> role.lowercase()
+            role.isNotBlank() -> role.lowercase().replace(ROLE, "").replace("menu pop up", "menu")
             cls.endsWith("Button") || act && kids.any { it.kind == "button" && !it.act } -> "button"
             act -> "item"
             cls.startsWith("Image") -> "image"
@@ -115,8 +118,8 @@ class Eyes(private val s: HandService) {
             if (!n.isEnabled) add("greyed out")
             if (n.isEditable && n.isFocused) add("cursor is here")
             if (cls == "Spinner" || kids.any { it.id == "Spinner" }) add("opens a list")
-            if (slider && range != null) add("at ${num(range.current)} of ${num(range.max)}")
-            n.stateDescription?.toString()?.takeIf { it.isNotBlank() && !n.isCheckable && !words.contains(it) }?.let(::add)
+            if (slider && range != null) add("at ${percent(range)}%")
+            n.stateDescription?.toString()?.takeIf { it.isNotBlank() && !n.isCheckable && !slider && !words.contains(it) }?.let(::add)
         }.joinToString(", ")
 
         val scrolls = if (!n.isScrollable) "" else {
@@ -132,7 +135,36 @@ class Eyes(private val s: HandService) {
         return Bit(kind, words, state, if (cls == "Spinner" && !act) cls else n.viewIdResourceName?.substringAfter("/").orEmpty(), box, act, scrolls, n, kids, value)
     }
 
-    private fun num(f: Float) = if (f == f.toLong().toFloat()) f.toLong().toString() else "%.1f".format(f)
+    /** Every word of an open web page at once, off-screen parts included. Null when it is not a web page. */
+    fun page_words(max: Int): String? {
+        val web = s.top_root()?.let { first(it, 0) { n -> n.className?.endsWith("WebView") == true } } ?: return null
+        val sb = StringBuilder(); var count = 0
+        fun go(n: AccessibilityNodeInfo, d: Int) {
+            if (sb.length > max || ++count > 9000 || d > 90) return
+            val kids = n.childCount
+            val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+            if (kids == 0 && t.isNotEmpty()) { if (sb.isNotEmpty()) sb.append(if (n.isHeading || t.length > 60) '\n' else ' '); sb.append(t) }
+            for (i in 0 until kids) n.getChild(i)?.let { go(it, d + 1) }
+        }
+        go(web, 0)
+        return sb.toString().takeIf { it.length > 200 }
+    }
+
+    /** The first loaded thing with these words, even if it is far below what is showing. */
+    fun locate(q: String): AccessibilityNodeInfo? = s.top_root()?.let { r ->
+        first(r, 0) { n -> n.text?.toString().equals(q, true) || n.contentDescription?.toString().equals(q, true) } ?: first(r, 0) { n -> n.text?.contains(q, true) == true || n.contentDescription?.contains(q, true) == true }
+    }
+
+    private fun first(n: AccessibilityNodeInfo, d: Int, budget: IntArray = intArrayOf(9000), ok: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (budget[0]-- < 0 || d > 90) return null
+        if (ok(n)) return n
+        for (i in 0 until n.childCount) n.getChild(i)?.let { first(it, d + 1, budget, ok) }?.let { return it }
+        return null
+    }
+
+    private companion object { val ROLE = Regex(" (visited|\\d)$") }
+
+    private fun percent(r: AccessibilityNodeInfo.RangeInfo) = if (r.max <= r.min) 0 else Math.round((r.current - r.min) * 100 / (r.max - r.min))
 }
 
 /** Writes the list. Kept free of Android calls apart from Rect. */
@@ -148,22 +180,39 @@ class Page(private val full: Rect) {
 
     fun line(s: String) { rows += Row(null, s, "", false); size += s.length }
 
-    fun add(b: Bit, inside: Boolean = false) {
+    /** said: what a parent line already spelled out, so its pieces are not listed again. */
+    fun add(b: Bit, inside: Boolean = false, said: String = "") {
         if (size > MAX) { cut = true; return }
         if (b.scrolls == "more") more = true
         if (b.scrolls == "sideways") emit(b, "row", "", "scrolls sideways")
         if (b.act) {
             val label = if (b.kind == "field" && b.words.isNotEmpty()) b.words else join(b)
             val acts = b.kids.any(::has_act)
-            val wrapper = b.kind == "item" && (label.isEmpty() && acts || label.length > 320 || b.box.height() > full.height() * 2 / 3)
+            val wrapper = b.kind == "item" && (label.isEmpty() && acts || label.length > 320 || b.box.height() > full.height() * 2 / 3 || label.isNotEmpty() && b.kids.any { says(it, label, true) })
             if (!wrapper) {
                 emit(b, b.kind, label, b.state)
                 b.kids.forEach { add(it, true) }
                 return
             }
-        } else if (!inside && b.words.isNotEmpty()) emit(b, b.kind, b.words, b.state)
-        b.kids.forEach { add(it, inside) }
+        } else if (!inside && b.words.isNotEmpty()) {
+            if (b.words !in said && b.kids.none { says(it, b.words, false) }) { emit(b, b.kind, b.words, b.state); if (b.kids.isNotEmpty()) { b.kids.forEach { add(it, false, b.words) }; return } }
+        }
+        else if (!inside && b.kids.size > 1) { // a paragraph with links in it reads as one line, then its links
+            val parts = b.kids.map(::bare).filterNot { NOTE.matches(it.words.ifEmpty { join(it) }) }
+            if (parts.any { it.act } && parts.any { it.kind == "text" && it.words.isNotEmpty() } && parts.all { it.kids.none(::has_act) && (it.act && it.kind == "link" || !it.act && it.kind == "text" && it.words.isNotEmpty()) }) {
+                emit(b, "text", parts.joinToString(" ") { it.words.ifEmpty { join(it) } }, "")
+                parts.forEach { if (it.act) add(it) }
+                return
+            }
+        }
+        b.kids.forEach { add(it, inside, said) }
     }
+
+    /** Looks through wrappers that hold just one thing. */
+    private fun bare(b: Bit): Bit = if (!b.act && b.words.isEmpty() && b.kids.size == 1 && b.scrolls.isEmpty()) bare(b.kids[0]) else b
+
+    /** Something inside carries the very same words, so saying them twice helps nobody. */
+    private fun says(b: Bit, words: String, act: Boolean): Boolean = (b.act || !act) && (if (b.act) join(b) else b.words) == words || b.kids.any { says(it, words, act) }
 
     private fun has_act(b: Bit): Boolean = b.act || b.kids.any(::has_act)
 
@@ -181,7 +230,7 @@ class Page(private val full: Rect) {
     }
 
     private fun emit(b: Bit, kind: String, label: String, state: String) {
-        val clean = label.replace(SPACES, " ").trim().let { if (it.length > 240) it.take(240) + "…" else it }
+        val clean = label.replace(SPACES, " ").trim().let { val most = if (kind == "text") 500 else 240; if (it.length > most) it.take(most) + "…" else it }
         val id = b.id.replace('_', ' ').replace(CAMEL, "$1 $2").lowercase()
         val text = when {
             clean.isNotEmpty() -> { named++; "$kind \"$clean\"" }
@@ -228,6 +277,7 @@ class Page(private val full: Rect) {
 
     companion object {
         const val MAX = 9000
+        private val NOTE = Regex("\\[(\\d+|\\w|note \\d+)]") // footnote marks
         private val SPACES = Regex("\\s+")
         private val CAMEL = Regex("([a-z])([A-Z])")
     }

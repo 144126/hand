@@ -120,7 +120,7 @@ object Hub {
     @Synchronized fun clear() { chat.clear(); file.delete(); chat_version.value++ }
 
     @Synchronized fun load() {
-        runCatching { file.forEachLine { l -> JSONObject(l).let { chat += Line(it.getString("w")[0], it.getString("t")) } } }
+        runCatching { file.forEachLine { l -> runCatching { JSONObject(l).let { chat += Line(it.getString("w")[0], it.getString("t")) } } } }
     }
 
     private fun save() = runCatching { file.writeText(chat.joinToString("") { json(it) }) }

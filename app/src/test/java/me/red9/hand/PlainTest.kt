@@ -68,6 +68,11 @@ class PlainTest {
     @Test fun a_field_with_no_name_uses_the_label_inside_it() =
         assertEquals("[1] field \"Company\" = \"Mum\"", page(bit("field", act = true, value = "Mum", kids = listOf(bit("text", "Company")))).text)
 
+    @Test fun a_paragraph_with_links_reads_as_one_line() {
+        val s = page(bit("text", kids = listOf(bit("text", "For the song, see"), bit("link", "Eko (song)", act = true), bit("text", "or ask."))))
+        assertEquals("[1] text \"For the song, see Eko (song) or ask.\"\n[2] link \"Eko (song)\"", s.text)
+    }
+
     @Test fun fields_show_what_is_in_them() {
         assertEquals("[1] field \"Message\" (empty)", page(bit("field", "Message", act = true, value = "")).text)
         assertEquals("[1] field \"Search\" = \"cats\" — cursor is here", page(bit("field", "Search", act = true, value = "cats", state = "cursor is here")).text)

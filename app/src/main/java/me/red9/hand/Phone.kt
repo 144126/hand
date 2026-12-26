@@ -53,7 +53,14 @@ class Phone(private val s: HandService) {
         if (Match.is_link(w)) return go(Intent(Intent.ACTION_VIEW, Uri.parse(if ("://" in w || w.startsWith("tel:") || w.startsWith("mailto:") || w.startsWith("geo:")) w else "https://$w")), w)
         val low = w.lowercase()
         val exact = apps().firstOrNull { it.name.equals(w, true) || it.pkg == w }
-        if (exact == null) SETTINGS.entries.firstOrNull { (k, _) -> low.replace("settings", "").trim() == k }?.let { return go(Intent(it.value), w) }
+        if (exact == null && "setting" in low || low in SETTINGS || low == "settings") {
+            val page = low.replace(Regex("\\b(the|open|settings?|page|for|of|in)\\b"), " ").replace(Regex("\\s+"), " ").trim()
+            val key = if (page.isEmpty()) "" else if (page in SETTINGS) page else Match.best(page, SETTINGS.keys.filter { it.isNotEmpty() })
+            if (key != null) return go(Intent(SETTINGS[key]).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK), w)
+            // "whatsapp settings": the page about that app
+            Match.best(page, apps().map { it.name })?.let { n -> return go(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + apps().first { it.name == n }.pkg)), w) }
+            return go(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK), w)
+        }
         val hit = exact ?: Match.best(w, apps().map { it.name })?.let { n -> apps().first { it.name == n } }
             ?: return "No app called \"$w\" is on this phone. Closest: ${Match.near(w, apps().map { it.name }, 6).joinToString()}. To install it, open \"Play Store\"."
         val i = s.packageManager.getLaunchIntentForPackage(hit.pkg) ?: return "\"${hit.name}\" cannot be opened."
@@ -238,6 +245,9 @@ class Phone(private val s: HandService) {
             "date" to Settings.ACTION_DATE_SETTINGS, "language" to Settings.ACTION_LOCALE_SETTINGS, "keyboard" to Settings.ACTION_INPUT_METHOD_SETTINGS, "accessibility" to Settings.ACTION_ACCESSIBILITY_SETTINGS,
             "notifications" to Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS, "do not disturb" to Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS, "nfc" to Settings.ACTION_NFC_SETTINGS, "vpn" to Settings.ACTION_VPN_SETTINGS,
             "accounts" to Settings.ACTION_SYNC_SETTINGS, "about phone" to Settings.ACTION_DEVICE_INFO_SETTINGS, "developer" to Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS,
+            "brightness" to Settings.ACTION_DISPLAY_SETTINGS, "screen timeout" to Settings.ACTION_DISPLAY_SETTINGS, "font size" to Settings.ACTION_DISPLAY_SETTINGS, "dark theme" to "android.settings.DARK_THEME_SETTINGS", "dark mode" to "android.settings.DARK_THEME_SETTINGS",
+            "night light" to Settings.ACTION_NIGHT_DISPLAY_SETTINGS, "battery saver" to Settings.ACTION_BATTERY_SAVER_SETTINGS, "hotspot" to "com.android.settings.TETHER_SETTINGS", "default apps" to Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS,
+            "ringtone" to Settings.ACTION_SOUND_SETTINGS, "volume" to Settings.ACTION_SOUND_SETTINGS, "cast" to Settings.ACTION_CAST_SETTINGS, "wallpaper" to Intent.ACTION_SET_WALLPAPER, "home app" to Settings.ACTION_HOME_SETTINGS,
         )
     }
 }

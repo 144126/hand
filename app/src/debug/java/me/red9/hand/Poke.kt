@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 class Poke : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         i.getStringExtra("say")?.let { Hub.typed(it) }
+        i.getStringExtra("speech")?.let { Voice.fake = java.io.File(Hub.dir, it).takeIf { f -> f.exists() }?.inputStream() ?: java.io.ByteArrayInputStream(ByteArray(0)); Log.i("hand", "voice: speech $it") }
         when (i.getStringExtra("do")) {
             "join" -> Voice.join()
             "hang" -> Voice.hang_up()

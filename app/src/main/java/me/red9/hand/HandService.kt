@@ -21,6 +21,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.VibratorManager
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -113,10 +115,16 @@ class HandService : AccessibilityService() {
 
     fun top_root(): AccessibilityNodeInfo? = windows.firstOrNull {
         it.type == AccessibilityWindowInfo.TYPE_APPLICATION && !it.isInPictureInPictureMode ||
-            it.type == AccessibilityWindowInfo.TYPE_SYSTEM && Rect().also(it::getBoundsInScreen).height() > display_box().height() / 4
+            it.type == AccessibilityWindowInfo.TYPE_SYSTEM && !is_bar(Rect().also(it::getBoundsInScreen), display_box())
     }?.root
 
+    /** The status bar or navigation bar: thin and stuck to an edge. A small system pop-up is neither. */
+    fun is_bar(b: Rect, full: Rect) = b.isEmpty || b.height() < full.height() / 4 && (b.top <= full.top || b.bottom >= full.bottom) || b.width() < full.width() / 4 && (b.left <= full.left || b.right >= full.right)
+
     fun focused_field(): AccessibilityNodeInfo? = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable && it.packageName != packageName }
+
+    /** A small tick, felt rather than heard. */
+    fun buzz() = getSystemService(VibratorManager::class.java).defaultVibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
 
     fun copy(text: String) = getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("hand", text))
 

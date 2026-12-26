@@ -237,12 +237,14 @@ class Orb(private val s: HandService) {
     private fun question(a: Ask?) {
         drop(card); card = null
         if (a == null) return
-        fun say(t: String) { drop(card); card = null; Hub.typed(t) }
+        val born = SystemClock.uptimeMillis()
+        fun say(t: String) { if (SystemClock.uptimeMillis() - born < 500) return; drop(card); card = null; Hub.typed(t) } // a tap meant for the app under it must not count as an answer
         val go = if (a.yes_no) Ui.row(s, Ui.button(s, "no", false) { say("no") }.at(0, weight = 1f), Ui.button(s, "yes") { say("yes") }.at(0, weight = 1f, start = 8))
         else Ui.row(s, Ui.button(s, "stop job", false) { Worker.stop("stopped") }.at(0, weight = 1f), Ui.button(s, "answer") { open_bar() }.at(0, weight = 1f, start = 8))
         val box = Ui.column(s, Ui.text(s, a.text, 18, bold = true).apply { maxLines = 8 }, go.at(top = 16)).apply { background = Ui.cut(s, Ui.INK, Ui.PAPER, 14); val p = dp(s, 18); setPadding(p, p, p, p) }
         card = box
-        put(box, window(s.display_box().width() - dp(s, 24), LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL; y = dp(s, 12); setFitInsetsTypes(WindowInsets.Type.systemBars()) })
+        put(box, window(s.display_box().width() - dp(s, 24), LayoutParams.WRAP_CONTENT).apply { gravity = (if (bar == null) Gravity.BOTTOM else Gravity.TOP) or Gravity.CENTER_HORIZONTAL; y = dp(s, 12); // never on top of what he is typing
+            setFitInsetsTypes(WindowInsets.Type.systemBars()) })
         box.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
     }
 }

@@ -26,14 +26,21 @@ class Hands(private val s: HandService, private val eyes: Eyes) {
     /** fresh: do not trust Android's saved copy of the screen. Slower, for when nothing seems to have changed. */
     fun look(fresh: Boolean = false): Screen { if (fresh) s.clearCache(); return eyes.read().also { seen = it } }
 
+    /** Nothing changed yet: give a slow page or app a little longer before saying so. */
+    suspend fun late_change(before: Int, most: Long): Screen {
+        val end = SystemClock.uptimeMillis() + most
+        while (seen.sig == before && SystemClock.uptimeMillis() < end) { delay(120); look() }
+        return if (seen.sig == before) look(fresh = true) else settle(SystemClock.uptimeMillis())
+    }
+
     /** Waits for an app to really be in front, however slowly it starts, then for it to settle. */
-    suspend fun arrive(target: String?, before: String, since: Long): Screen {
+    suspend fun arrive(target: String?, before: String, since: Long, most: Long = 8000): Screen {
         while (true) {
             val now = s.top_root()?.packageName?.toString()
             val spent = SystemClock.uptimeMillis() - since
             if (now != null && now == target && (now != before || s.last_window >= since || spent > 900)) break
-            if (now != null && now != before && now != target && spent > (if (target == null) 400 else 2500)) break // something else came up first, like a chooser
-            if (spent > 8000) break
+            if (now != null && now != before && now != target && spent > (if (target == null) 60 else 2500)) break // something else came up first, like a chooser
+            if (spent > most) break
             delay(40)
         }
         return settle(since)
@@ -143,10 +150,13 @@ class Hands(private val s: HandService, private val eyes: Eyes) {
 
     /** Puts text in a field, three ways, checking each one really worked. */
     suspend fun type(target: Item?, text: String, add: Boolean): String? {
-        val node = target?.node ?: s.focused_field() ?: return "No field has the cursor. Give the number of a field: type(n, text)."
+        var node = target?.node ?: s.focused_field()
+        for (i in 1..12) { if (node != null) break; delay(100); node = s.focused_field() } // a search box may still be opening
+        if (node == null) return "No field has the cursor. Give the number of a field: type(n, text)."
         if (target != null && target.kind == "slider") {
-            val v = Regex("-?[0-9.]+").find(text)?.value?.toFloatOrNull() ?: return "For a slider, text must be a number."
-            val ok = node.performAction(android.R.id.accessibilityActionSetProgress, Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, v) })
+            val v = Regex("-?[0-9.]+").find(text)?.value?.toFloatOrNull() ?: return "For a slider, text must be a number from 0 to 100."
+            val r = node.rangeInfo ?: return "That slider is gone."
+            val ok = node.performAction(android.R.id.accessibilityActionSetProgress, Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, r.min + (r.max - r.min) * v.coerceIn(0f, 100f) / 100) })
             return if (ok) null else "The slider did not move. Use gesture(\"swipe\") along it."
         }
         val field = if (node.isEditable) node else {
@@ -185,6 +195,15 @@ class Hands(private val s: HandService, private val eyes: Eyes) {
         val c = s.inputMethod?.currentInputConnection ?: return false
         c.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
         c.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+        return true
+    }
+
+    /** Jumps straight to something the app has loaded but not shown yet. No use for lists that load as they scroll. */
+    suspend fun jump(q: String): Boolean {
+        val n = eyes.locate(q) ?: return false
+        val t = SystemClock.uptimeMillis()
+        if (!n.performAction(android.R.id.accessibilityActionShowOnScreen)) return false
+        settle_scroll(t)
         return true
     }
 
