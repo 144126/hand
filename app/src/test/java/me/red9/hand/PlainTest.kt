@@ -46,6 +46,19 @@ class PlainTest {
         assertNull(Match.risk("button", "Play", "x")); assertNull(Match.risk("item", "Display", "x"))
     }
 
+    @Test fun only_a_clear_yes_counts() {
+        for (t in listOf("yes", "Yeah, go ahead.", "um, yes please", "ok", "okay sure", "do it", "go")) assertEquals(t, true, Match.yes(t))
+        for (t in listOf("no", "nope", "don't do it", "Wait, yes, no", "yes, no stop", "okay no leave it", "do not")) assertEquals(t, false, Match.yes(t))
+        for (t in listOf("", "what is that", "um okay so what does this button actually do")) assertNull(t, Match.yes(t))
+    }
+
+    @Test fun a_promise_is_not_a_result() {
+        for (t in listOf("Font size is maxed out, now let me grab the Android version.", "Let me look those up real quick.", "alright... one sec...")) assertTrue(t, Match.midway(t))
+        for (t in listOf("Dark theme is on and the font is at its biggest.", "I'll be honest, that did not work. The page is blocked.", "You have 4 gigabytes left.")) assertFalse(t, Match.midway(t))
+    }
+
+    @Test fun only_new_live_models_get_the_new_field() { assertTrue(Match.newer_live("gemini-4-live")); assertTrue(Match.newer_live("gemini-3.8-live")); assertFalse(Match.newer_live("gemini-3.1-flash-live-preview")); assertFalse(Match.newer_live("gemini-2.5-flash-native-audio-latest")) }
+
     @Test fun web_pages_become_plain_text() = assertEquals("Hi & bye\nnext", Match.plain("<head><title>x</title></head><p>Hi &amp; <b>bye</b></p><script>var a=1</script><div>next</div>"))
 
     // ---- the screen list every model reads ----

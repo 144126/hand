@@ -43,15 +43,22 @@ object Cfg {
     var owner by S(BuildConfig.OWNER)
 
     // the live voice: "gemini" or "phonic"
-    var voice by S("gemini")
+    var voice by S("phonic")
     var gemini_key by S(BuildConfig.GEMINI_KEY)
     var gemini_model by S("gemini-4-live")
     var gemini_voice by S("Puck")
+    var gemini_effort by S("minimal")
     var phonic_key by S(BuildConfig.PHONIC_KEY)
     var phonic_model by S("phonic-1.1")
     var phonic_voice by S("sabrina")
+    var phonic_effort by S("high")
+    var phonic_wait by S("standard")
+    var phonic_speed by S("1")
 
-    // the brain that uses the screen: any OpenAI-compatible server
+    /** Off: the live voice does everything itself. On: it hands screen work to the brain below. */
+    var helper by B(false)
+
+    // the brain, only used when helper is on (and to describe pictures to a voice that cannot see): any OpenAI-compatible server
     var brain_url by S(BuildConfig.BRAIN_URL)
     var brain_key by S(BuildConfig.BRAIN_KEY)
     var brain_model by S("subq-savant-latest")
@@ -64,7 +71,7 @@ object Cfg {
     var orb_y by S("")
     var facts by S("")
 
-    val ready get() = (gemini_key.isNotEmpty() || phonic_key.isNotEmpty()) && brain_url.isNotEmpty()
+    val ready get() = (gemini_key.isNotEmpty() || phonic_key.isNotEmpty()) && (!helper || brain_url.isNotEmpty())
 
     /** Takes all the keys in one paste, one NAME=value a line. Returns what it understood. */
     fun paste(t: String): List<String> = Match.keys(t).mapNotNull { (k, v) ->
@@ -170,11 +177,14 @@ object Hub {
         ed_at = System.currentTimeMillis()
         if (t.isNotEmpty()) add('e', t)
         when {
-            answer(t) -> Unit
-            call.value != Call.OFF -> Voice.typed(t.ifEmpty { "Look at what I attached." })
-            else -> Worker.say(t.ifEmpty { "Look at what I attached and tell me what it is." })
+            Cfg.helper && answer(t) -> Unit
+            Cfg.helper && call.value == Call.OFF -> Worker.say(t.ifEmpty { "Look at what I attached and tell me what it is." })
+            else -> Voice.typed(t.ifEmpty { "Look at what I attached and tell me what it is." })
         }
     }
+
+    /** The stop button: whoever is working, stops. */
+    fun stop() { Worker.stop("stopped"); Voice.halt() }
 }
 
 fun Context.hasPerm(p: String) = checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED

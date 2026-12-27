@@ -15,8 +15,9 @@ class Poke : BroadcastReceiver() {
         when (i.getStringExtra("do")) {
             "join" -> Voice.join()
             "hang" -> Voice.hang_up()
-            "stop" -> Worker.stop("stopped")
-            "forget" -> Worker.forget()
+            "end" -> Voice.end()
+            "stop" -> Hub.stop()
+            "forget" -> { Worker.forget(); Hub.clear(); Gemini.handle = ""; Phonic.talk = "" }
             "tree" -> Hub.scope.launch(Dispatchers.Default) {
                 fun go(n: android.view.accessibility.AccessibilityNodeInfo, d: Int) {
                     val b = android.graphics.Rect().also(n::getBoundsInScreen)
@@ -42,6 +43,7 @@ class Poke : BroadcastReceiver() {
                 h.seen.text.lines().forEach { Log.i("hand", it) }
             }
         }
+        i.getStringExtra("solo")?.let { Cfg.helper = it != "1" }
         i.getStringExtra("voice")?.let { Cfg.voice = it }
         i.getStringExtra("effort")?.let { Cfg.brain_effort = it }
         i.getStringExtra("gemini_model")?.let { Cfg.gemini_model = it }

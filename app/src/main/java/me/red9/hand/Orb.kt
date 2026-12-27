@@ -133,7 +133,7 @@ class Orb(private val s: HandService) {
 
     private fun open_menu() {
         close_menu()
-        Brain.warm()
+        if (Cfg.helper) Brain.warm()
         val calling = Hub.call.value != Call.OFF
         val busy = Hub.task.value.isNotEmpty()
         fun cell(res: Int, label: String, strong: Boolean = false, tap: () -> Unit) = LinearLayout(s).apply {
@@ -149,7 +149,7 @@ class Orb(private val s: HandService) {
         val keys = cell(R.drawable.ic_keys, "type") { close_menu(); open_bar() }
         val pic = cell(R.drawable.ic_pic, "attach") { close_menu(); pick() }
         val words = cell(R.drawable.ic_words, if (Cfg.captions) "words off" else "words on") { Cfg.captions = !Cfg.captions; close_menu(); if (Cfg.captions) caption(Hub.caption.value.ifEmpty { "words are on" }) else hide_strip() }
-        val last = if (busy) cell(R.drawable.ic_stop, "stop job", true) { close_menu(); Worker.stop("stopped") } else cell(R.drawable.ic_app, "open app") { close_menu(); s.startActivity(Intent(s, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        val last = if (busy) cell(R.drawable.ic_stop, "stop job", true) { close_menu(); Hub.stop() } else cell(R.drawable.ic_app, "open app") { close_menu(); s.startActivity(Intent(s, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         val w = dp(s, 72); val h = dp(s, 64); val g = 4
         fun line(vararg v: View) = Ui.row(s, *v.mapIndexed { i, x -> x.at(w, h, start = if (i == 0) 0 else g) }.toTypedArray())
         val pad = dp(s, 6)
@@ -249,7 +249,7 @@ class Orb(private val s: HandService) {
         val born = SystemClock.uptimeMillis()
         fun say(t: String) { if (SystemClock.uptimeMillis() - born < 500) return; drop(card); card = null; Hub.typed(t) } // a tap meant for the app under it must not count as an answer
         val go = if (a.yes_no) Ui.row(s, Ui.button(s, "no", false) { say("no") }.at(0, weight = 1f), Ui.button(s, "yes") { say("yes") }.at(0, weight = 1f, start = 8))
-        else Ui.row(s, Ui.button(s, "stop job", false) { Worker.stop("stopped") }.at(0, weight = 1f), Ui.button(s, "answer") { open_bar() }.at(0, weight = 1f, start = 8))
+        else Ui.row(s, Ui.button(s, "stop job", false) { Hub.stop() }.at(0, weight = 1f), Ui.button(s, "answer") { open_bar() }.at(0, weight = 1f, start = 8))
         val box = Ui.column(s, Ui.text(s, a.text, 18, bold = true).apply { maxLines = 8 }, go.at(top = 16)).apply { background = Ui.cut(s, Ui.INK, Ui.PAPER, 14); val p = dp(s, 18); setPadding(p, p, p, p) }
         card = box
         put(box, window(s.display_box().width() - dp(s, 24), LayoutParams.WRAP_CONTENT).apply { gravity = (if (bar == null) Gravity.BOTTOM else Gravity.TOP) or Gravity.CENTER_HORIZONTAL; y = dp(s, 12); // never on top of what he is typing

@@ -73,7 +73,7 @@ class HandService : AccessibilityService() {
 
     override fun onDestroy() {
         it = null
-        Voice.hang_up()
+        Voice.end()
         Worker.stop("")
         orb?.remove()
         super.onDestroy()

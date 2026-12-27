@@ -197,6 +197,7 @@ class Phone(private val s: HandService) {
     }
 
     fun now(): String = SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", Locale.US).format(Date())
+    fun model(): String = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}"
 
     /** Reads a web page as plain text without opening a browser. */
     fun web(url: String): String {

@@ -18,7 +18,7 @@ class Tool(val name: String, val about: String, val params: List<P> = emptyList(
  * Everything a model can do, in one place. The same list is turned into the shape each API wants.
  * Rule for every tool: say what happened, show the new screen, and if it failed say what to do next.
  */
-class Tools(private val s: HandService, private val task: () -> String = { "" }) {
+class Tools(private val s: HandService, private val live: Boolean = false, private val task: () -> String = { "" }) {
     private val h = s.hands
     private val ph = s.phone
 
@@ -26,6 +26,8 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
     private var shown: Screen = Screen("", "", emptyList(), 0, false)
     private var paid_ok_at = 0L
     private val denied = HashSet<String>()
+    private var asked = "" // the button waiting for his yes, when the live voice does the asking
+    private var asked_at = 0L
     private var find_up = "" // a long search that ran out of time on its way back up
 
     /** Call once per model turn, before running its tool calls. */
@@ -98,7 +100,7 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
                 fun hit() = h.seen.items.filter { q in it.label.lowercase() }.let { l -> l.firstOrNull { it.label.lowercase().startsWith(q) } ?: l.firstOrNull() }
                 h.look()
                 if (hit() == null) h.jump(q)
-                val stop = SystemClock.uptimeMillis() + 40_000
+                val stop = SystemClock.uptimeMillis() + if (live) 20_000 else 40_000
                 fun time() = SystemClock.uptimeMillis() < stop
                 if (find_up != q) while (hit() == null && time() && h.scroll("down", null)) Unit
                 if (hit() == null && time()) { find_up = q; while (hit() == null && time() && h.scroll("up", null)) Unit } // the list may have opened in the middle
@@ -152,8 +154,8 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
                 screen(if (!ok) "Android cancelled the movement. Try again." else "Done: $kind." + if (h.seen.sig == before) " The list looks the same; if you expected a change, call look()." else "", ok)
             }
         },
-        Tool("wait", "Wait for something slow, up to 10 minutes, without doing anything. Ends early when the words in until appear.", listOf(P("seconds", "integer", "Longest time to wait."), P("until", "string", "Words to wait for.", need = false))) { a ->
-            val sec = (Match.number(a.opt("seconds")) ?: 5).coerceIn(1, 600)
+        Tool("wait", "Wait for something slow, up to ${if (live) "20 seconds" else "10 minutes"}, without doing anything. Ends early when the words in until appear.", listOf(P("seconds", "integer", "Longest time to wait."), P("until", "string", "Words to wait for.", need = false))) { a ->
+            val sec = (Match.number(a.opt("seconds")) ?: 5).coerceIn(1, if (live) 20 else 600)
             val q = a.optString("until").trim().lowercase()
             step(if (q.isEmpty()) "waiting" else "waiting for “$q”")
             val from = SystemClock.uptimeMillis()
@@ -166,7 +168,7 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
                 // short waits are for loading: stop as soon as something new has come up and gone quiet
                 hit = if (q.isNotEmpty()) now.text.lowercase().contains(q) else sec <= 20 && now.sig != was && !now.loading && SystemClock.uptimeMillis() - s.last_event > 600
             }
-            screen(if (q.isEmpty()) "Waited ${(SystemClock.uptimeMillis() - from + 500) / 1000} seconds." else if (hit) "\"$q\" appeared." else "\"$q\" did not appear in $sec seconds.", q.isEmpty() || hit)
+            screen(if (q.isEmpty()) "Waited ${(SystemClock.uptimeMillis() - from + 500) / 1000} seconds." else if (hit) "\"$q\" appeared." else "\"$q\" has not appeared after $sec seconds." + if (live) " Call wait again to keep waiting." else "", q.isEmpty() || hit)
         },
         phone,
         web,
@@ -218,6 +220,9 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
         Tool("hang_up", "End the call when the user says goodbye. A running job carries on by itself.") { _ -> Voice.leave_after_speech(); Out("Say a two word goodbye.") },
     )
 
+    /** The live voice with its own hands: everything above, minus what only makes sense for a second mind. */
+    val alone: List<Tool> = hands_on.filter { it.name !in listOf("ask", "done") } + voice.last()
+
     suspend fun run(list: List<Tool>, name: String, args: JSONObject): Out {
         val real = ALIAS[name] ?: name
         val t = list.firstOrNull { it.name == real } ?: return Out("There is no tool called \"$name\". You have: ${list.joinToString { it.name }}.", ok = false)
@@ -263,14 +268,32 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
         val r = Match.risk(kind, label, task()) ?: return null
         if (r == 'm' && System.currentTimeMillis() - paid_ok_at < 60_000) return null
         if (label in denied) return screen("The user already said no to “$label”. Do not try to get there another way. Call done and say it was left as it is.", false)
+        if (live) return permit(label, r)
         h.busy.unlock() // the call may still look at the screen while we wait
         val said = try { Hub.ask("about to tap “$label” in ${s.app_name(h.seen.pkg)}. ok?", true) } finally { withContext(NonCancellable) { h.busy.lock() } }
-        if (Regex("^\\W*(y|yes|yea|yeah|yep|yup|ok|okay|sure|go|do it|confirm|approve|alright|please do|correct)\\b", RegexOption.IGNORE_CASE).containsMatchIn(said)) {
+        if (Match.yes(said) == true) {
             if (r == 'm') paid_ok_at = System.currentTimeMillis()
             return null
         }
         denied += label
         return screen("The user said no to “$label”. Their words: \"$said\". Do not try to get there another way. If they asked for something else, do that. If not, call done and say it was left as it is.", false)
+    }
+
+    /** The live voice asks him itself, but his own words decide, not what the model says he said. */
+    private fun permit(label: String, r: Char): Out? {
+        val where = s.app_name(h.seen.pkg)
+        if (asked != label) {
+            asked = label; asked_at = System.currentTimeMillis()
+            val q = "about to tap “$label” in $where. ok?"
+            Hub.ask.value = Ask(q, true); s.tell_ed(q)
+            return screen("NOT pressed yet. “$label” needs the user's yes. Ask them out loud now, in a few words, and stop there. If they say yes, do the same tap again. If they say no, leave it.", false)
+        }
+        val said = Voice.words_after(asked_at).joinToString(" ") { it.second }
+        val yes = Match.yes(said) ?: return screen("NOT pressed. The user has not said yes or no yet. Ask them out loud and wait for the answer.", false)
+        asked = ""; Hub.ask.value = null; s.untell()
+        if (yes) { if (r == 'm') paid_ok_at = System.currentTimeMillis(); return null }
+        denied += label
+        return screen("The user said no to “$label”. Their words: \"${said.take(200)}\". Leave it as it is and do not try another way.", false)
     }
 
     private suspend fun phone_do(action: String, v: String): Out {
@@ -351,7 +374,8 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
             .put("required", JSONArray(t.params.filter { it.need }.map { it.name }))
 
         fun openai(l: List<Tool>) = JSONArray(l.map { JSONObject().put("type", "function").put("function", JSONObject().put("name", it.name).put("description", it.about).put("parameters", schema(it, false))) })
-        fun gemini(l: List<Tool>) = JSONArray(l.map { t -> JSONObject().put("name", t.name).put("description", t.about).apply { if (t.params.isNotEmpty()) put("parameters", schema(t, true)) } })
+        /** Blocking: with its own hands it must see what a step did before it picks the next. Google only allows it at the lowest effort. */
+        fun gemini(l: List<Tool>) = JSONArray(l.map { t -> JSONObject().put("name", t.name).put("description", t.about).apply { if (!Cfg.helper && Cfg.gemini_effort == "minimal" && Match.newer_live(Cfg.gemini_model)) put("behavior", "BLOCKING"); if (t.params.isNotEmpty()) put("parameters", schema(t, true)) } })
         /** Phonic only takes strict schemas: every argument listed as required, and the optional ones allowed to be null. */
         fun phonic(l: List<Tool>) = JSONArray(l.map { t ->
             val strict = JSONObject().put("type", "object").put("additionalProperties", false).put("required", JSONArray(t.params.map { it.name }))

@@ -17,9 +17,11 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ListPopupWindow
 import android.widget.TextView
 
 /** The whole look: black, white, straight lines, cut corners. One place for every size and colour. */
@@ -98,6 +100,39 @@ object Ui {
         inputType = InputType.TYPE_CLASS_TEXT or when { secret -> InputType.TYPE_TEXT_VARIATION_PASSWORD; lines > 1 -> InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES; else -> 0 }
         maxLines = maxOf(1, lines)
         textCursorDrawable = android.graphics.drawable.GradientDrawable().apply { setColor(PAPER); setSize(dp(c, 2), dp(c, 20)) }
+    }
+
+    /** One thing out of a list. id is what is saved, name is what he reads. */
+    class Option(val id: String, val name: String, val about: String = "")
+
+    /** A box that drops its list down when tapped. Options may arrive later, from the internet. */
+    class Choice(c: Context, private val label: String, private var value: String, var options: List<Option>, private val save: (String) -> Unit) : LinearLayout(c) {
+        private val now = text(c, "", 16)
+        init {
+            gravity = Gravity.CENTER_VERTICAL; background = cut(c, LIFT); minimumHeight = dp(c, 52); setPadding(dp(c, 14), dp(c, 8), dp(c, 10), dp(c, 8))
+            addView(now.at(0, weight = 1f)); addView(ImageView(c).apply { setImageResource(R.drawable.ic_down); imageTintList = ColorStateList.valueOf(PAPER) }.at(dp(c, 24), dp(c, 24), start = 8))
+            pressable(::drop); show()
+        }
+        fun show() { val o = options.firstOrNull { it.id.equals(value, true) }; now.text = o?.name ?: value; contentDescription = "$label: ${now.text}" }
+        private fun drop() {
+            // what is saved stays in the list, even if the service no longer names it
+            val all = if (value.isEmpty() || options.any { it.id.equals(value, true) }) options else listOf(Option(value, value)) + options
+            val pop = ListPopupWindow(context)
+            pop.anchorView = this; pop.isModal = true; pop.setBackgroundDrawable(cut(context, INK, PAPER, 12)); pop.verticalOffset = dp(context, 4)
+            pop.height = if (all.size > 6) dp(context, 380) else ViewGroup.LayoutParams.WRAP_CONTENT
+            pop.setAdapter(object : ArrayAdapter<Option>(context, 0, all) {
+                override fun getView(i: Int, old: View?, p: ViewGroup): View {
+                    val o = all[i]; val on = o.id.equals(value, true); val ink = if (on) INK else PAPER
+                    return column(context, text(context, o.name, 16, ink, on)).apply {
+                        if (o.about.isNotEmpty()) addView(text(context, o.about, 13, if (on) INK else QUIET).at(top = 3))
+                        gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(context, 52); setPadding(dp(context, 16), dp(context, 10), dp(context, 16), dp(context, 10)); if (on) setBackgroundColor(PAPER)
+                    }
+                }
+            })
+            pop.setOnItemClickListener { _, _, i, _ -> value = all[i].id; save(value); show(); pop.dismiss() }
+            pop.show()
+            pop.listView?.apply { divider = null; setSelection(all.indexOfFirst { it.id.equals(value, true) }.coerceAtLeast(0)) }
+        }
     }
 
     /** Enter sends. Long text still wraps onto more lines. */

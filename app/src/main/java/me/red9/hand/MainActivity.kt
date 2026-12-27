@@ -47,6 +47,7 @@ import me.red9.hand.Ui.dp
 import me.red9.hand.Ui.pressable
 import okhttp3.Request
 import org.json.JSONArray
+import org.json.JSONObject
 
 /** The app: set up once, then a chat with a big talk button. Settings live behind the sliders icon. */
 class MainActivity : Activity() {
@@ -72,7 +73,7 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); shared(i) }
     // counted, because a second copy of this page starts before the first one stops
-    override fun onStart() { super.onStart(); Hub.app_open.value = ++open > 0; Brain.warm() }
+    override fun onStart() { super.onStart(); Hub.app_open.value = ++open > 0; if (Cfg.helper) Brain.warm() }
     override fun onStop() { Hub.app_open.value = --open > 0; super.onStop() }
     override fun onResume() { super.onResume(); if (!in_settings) setup() }
     override fun onDestroy() { ui.cancel(); super.onDestroy() }
@@ -135,7 +136,7 @@ class MainActivity : Activity() {
             background = Ui.cut(context, Ui.PAPER, size = 18); setPadding(dp(context, 14), dp(context, 12), dp(context, 16), dp(context, 12)); contentDescription = "talk"
             pressable { performHapticFeedback(HapticFeedbackConstants.CONFIRM); if (hasPerm(RECORD_AUDIO)) Voice.toggle() else requestPermissions(arrayOf(RECORD_AUDIO), 1) }
         }
-        val stop = Ui.button(this, "stop job", false) { Worker.stop("stopped") }
+        val stop = Ui.button(this, "stop job", false) { Hub.stop() }
         val mute = Ui.button(this, "mute", false) { Hub.muted.value = !Hub.muted.value }
         val foot = Ui.row(this, talk.at(0, weight = 1f), mute.at(WRAP_CONTENT, MATCH_PARENT, start = 8), stop.at(WRAP_CONTENT, MATCH_PARENT, start = 8)).apply { setPadding(dp(context, 20), dp(context, 4), dp(context, 20), dp(context, 16)) }
 
@@ -297,25 +298,35 @@ class MainActivity : Activity() {
                 val on = Cfg.voice == id; val ink = if (on) Ui.INK else Ui.PAPER
                 pair.addView(Ui.column(c, Ui.text(c, name, 18, ink, true), Ui.text(c, why, 13, if (on) Ui.INK else Ui.QUIET).at(top = 4)).apply {
                     background = if (on) Ui.cut(c, Ui.PAPER) else Ui.cut(c, Ui.RAISED, Ui.EDGE); setPadding(dp(c, 14), dp(c, 14), dp(c, 14), dp(c, 14)); isSelected = on
-                    pressable { if (Hub.call.value != Call.OFF) Voice.hang_up(); Cfg.voice = id; choose() }
+                    pressable { Voice.end(); Cfg.voice = id; choose() }
                 }.at(0, MATCH_PARENT, 1f, start = if (id == "phonic") 8 else 0))
             }
         }
         choose(); col.addView(pair.at(top = 8)); say("if one drops or runs out, the other takes over by itself.")
-        field("gemini key", Cfg.gemini_key, true) { Cfg.gemini_key = it }
-        field("gemini model", Cfg.gemini_model) { Cfg.gemini_model = it }
-        field("gemini voice", Cfg.gemini_voice) { Cfg.gemini_voice = it }
-        field("phonic key", Cfg.phonic_key, true) { Cfg.phonic_key = it }
-        field("phonic model", Cfg.phonic_model) { Cfg.phonic_model = it }
-        field("phonic voice", Cfg.phonic_voice) { Cfg.phonic_voice = it }
+        fun choice(name: String, value: String, options: List<Ui.Option>, save: (String) -> Unit) = Ui.Choice(c, name, value, options, save).also { col.addView(Ui.text(c, name, 14, Ui.QUIET).at(top = 14, bottom = 6)); col.addView(it.at()) }
+        fun few(vararg o: Pair<String, String>) = o.map { (id, about) -> Ui.Option(id, id, about) }
+        fun later(box: Ui.Choice, load: () -> List<Ui.Option>) = ui.launch { withContext(Dispatchers.IO) { runCatching(load).getOrNull() }?.takeIf { it.isNotEmpty() }?.let { box.options = it; box.show() } }
 
-        title("brain"); say("does the tapping, reading and long jobs. any openai-style server works.")
+        field("gemini key", Cfg.gemini_key, true) { Cfg.gemini_key = it }
+        later(choice("gemini model", Cfg.gemini_model, few("gemini-4-live" to "", "gemini-3.8-live" to "")) { Cfg.gemini_model = it }, Lists::gemini_models)
+        later(choice("gemini voice", Cfg.gemini_voice, few("Puck" to "")) { Cfg.gemini_voice = it }, Lists::gemini_voices)
+        choice("gemini effort", Cfg.gemini_effort, few("minimal" to "fastest, one careful step at a time", "low" to "", "medium" to "", "high" to "thinks longest, slowest")) { Cfg.gemini_effort = it }
+        field("phonic key", Cfg.phonic_key, true) { Cfg.phonic_key = it }
+        choice("phonic model", Cfg.phonic_model, few("phonic-1.1" to "", "phonic-latest" to "always the newest", "phonic-1" to "", "phonic-0.5" to "")) { Cfg.phonic_model = it }
+        later(choice("phonic voice", Cfg.phonic_voice, few("sabrina" to "")) { Cfg.phonic_voice = it }, Lists::phonic_voices)
+        choice("phonic effort", Cfg.phonic_effort, few("high" to "best at using the phone", "standard" to "quicker")) { Cfg.phonic_effort = it }
+        choice("phonic waits for you", Cfg.phonic_wait, listOf("eager" to "answers at once", "standard" to "", "relaxed" to "", "measured" to "", "patient" to "lets you stop and think", "very_patient" to "waits longest").map { (id, w) -> Ui.Option(id, id.replace('_', ' '), w) }) { Cfg.phonic_wait = it }
+        choice("phonic speed", Cfg.phonic_speed, listOf("0.8", "0.9", "1", "1.1", "1.2", "1.3", "1.5").map { Ui.Option(it, "$it×") }) { Cfg.phonic_speed = it }
+        say("a change here starts with the next call.")
+
+        title("second ai"); flip("let a second ai do the screen work", "off means the live voice does everything itself", Cfg.helper) { Voice.end(); Worker.stop("stopped"); Cfg.helper = it }
+        say("any openai-style server works. it also describes pictures to phonic, which cannot see.")
         field("address", Cfg.brain_url) { Cfg.brain_url = it }
         field("key", Cfg.brain_key, true) { Cfg.brain_key = it }
-        field("model", Cfg.brain_model) { Cfg.brain_model = it }
-        field("thinking (low, medium, high, or empty)", Cfg.brain_effort) { Cfg.brain_effort = it }
+        later(choice("model", Cfg.brain_model, few("subq-savant-latest" to "")) { Cfg.brain_model = it }, Lists::brain_models)
+        choice("effort", Cfg.brain_effort, listOf(Ui.Option("", "its own default"), Ui.Option("low", "low", "fastest"), Ui.Option("medium", "medium"), Ui.Option("high", "high", "slowest"))) { Cfg.brain_effort = it }
         val checked = Ui.text(c, "", 14, Ui.QUIET)
-        col.addView(Ui.button(c, "check all three", false) { check(checked) }.at(top = 16)); col.addView(checked.at(top = 8))
+        col.addView(Ui.button(c, "check the keys", false) { check(checked) }.at(top = 16)); col.addView(checked.at(top = 8))
 
         title("how it acts")
         flip("ask before paying or deleting", "it stops and waits for your yes", Cfg.guard) { Cfg.guard = it }
@@ -330,20 +341,45 @@ class MainActivity : Activity() {
         var sure = false
         col.addView(Ui.button(c, "clear chat", false) { }.apply { pressable { if (!sure) { sure = true; text = "tap again to clear it" } else { Hub.clear(); Worker.forget(); text = "cleared"; sure = false } } }.at(top = 12))
 
-        val head = Ui.row(c, Ui.icon(c, R.drawable.ic_back, "back") { show_home() }, Ui.text(c, "settings", 24, bold = true).at(0, weight = 1f, start = 4), Ui.text(c, "saves as you type", 13, Ui.QUIET).at(WRAP_CONTENT, end = 20)).apply { setPadding(dp(c, 8), dp(c, 8), 0, dp(c, 4)) }
+        val head = Ui.row(c, Ui.icon(c, R.drawable.ic_back, "back") { show_home() }, Ui.text(c, "settings", 24, bold = true).at(0, weight = 1f, start = 4), Ui.text(c, "saves by itself", 13, Ui.QUIET).at(WRAP_CONTENT, end = 20)).apply { setPadding(dp(c, 8), dp(c, 8), 0, dp(c, 4)) }
         swap(Ui.column(c, head.at(), ScrollView(c).apply { addView(col); isVerticalScrollBarEnabled = false }.at(h = 0, weight = 1f)))
     }
 
     /** Tries each key for real and says what to do if one fails. */
     private fun check(out: TextView) = ui.launch {
-        val rows = linkedMapOf("brain" to "checking", "gemini" to "checking", "phonic" to "checking")
+        val rows = linkedMapOf("gemini" to "checking", "phonic" to "checking", "second ai" to "checking")
         fun show() { out.text = rows.entries.joinToString("\n") { "${it.key}: ${it.value}" } }
         show()
         suspend fun go(name: String, f: suspend () -> Unit) { val t = System.nanoTime(); val r = withContext(Dispatchers.IO) { runCatching { f() } }; rows[name] = r.fold({ "works, %.1f s".format((System.nanoTime() - t) / 1e9) }, { "failed. ${it.message?.take(120)}" }); show() }
         fun has(key: String) { if (key.isEmpty()) error("no key yet") }
         fun get(url: String, head: Pair<String, String>) = Hub.http.newCall(Request.Builder().url(url).header(head.first, head.second).build()).execute().use { if (!it.isSuccessful) error("check the key (${it.code})") }
-        launch { go("brain") { if (Cfg.brain_url.isEmpty()) error("no address yet"); Brain.chat(JSONArray().put(org.json.JSONObject().put("role", "user").put("content", "Reply with: ok")), null) } }
+        launch { go("second ai") { if (Cfg.brain_url.isEmpty()) error("no address yet"); Brain.chat(JSONArray().put(JSONObject().put("role", "user").put("content", "Reply with: ok")), null) } }
         launch { go("gemini") { has(Cfg.gemini_key); get("https://generativelanguage.googleapis.com/v1beta/models/${Cfg.gemini_model}", "x-goog-api-key" to Cfg.gemini_key) } }
         launch { go("phonic") { has(Cfg.phonic_key); get("https://api.phonic.ai/v1/voices?model=${Cfg.phonic_model}", "Authorization" to "Bearer ${Cfg.phonic_key}") } }
     }
+}
+
+/** What each service offers right now, for the drop-down lists. */
+private object Lists {
+    private fun get(url: String, head: Pair<String, String>) = Hub.http.newCall(Request.Builder().url(url).header(head.first, head.second).build()).execute().use { JSONObject(it.body!!.string()) }
+    private fun JSONArray.each() = (0 until length()).map(::getJSONObject)
+    private const val GOOGLE = "https://generativelanguage.googleapis.com/v1beta"
+
+    /** Only the ones made for talking. */
+    fun gemini_models() = get("$GOOGLE/models?pageSize=1000", "x-goog-api-key" to Cfg.gemini_key).getJSONArray("models").each()
+        .filter { m -> "bidiGenerateContent" in m.optJSONArray("supportedGenerationMethods").toString() }.map { it.getString("name").removePrefix("models/") to it.optString("displayName") }
+        .filter { (id, _) -> listOf("transcribe", "translate", "robotics").none { it in id } }.map { (id, name) -> Ui.Option(id, name, id) }.reversed()
+
+    /** Google has over two thousand. These are the English ones with a real name, the classic ones first. */
+    fun gemini_voices(): List<Ui.Option> {
+        val all = ArrayList<JSONObject>(); var next = ""
+        do { val r = get("$GOOGLE/voices?type=prebuilt&pageSize=1000" + if (next.isEmpty()) "" else "&pageToken=$next", "x-goog-api-key" to Cfg.gemini_key); all += r.getJSONArray("voices").each(); next = r.optString("nextPageToken").ifEmpty { r.optString("next_page_token") } } while (next.isNotEmpty())
+        return all.filter { v -> v.optString("language_code").startsWith("en") && v.optString("display_name").none(Char::isDigit) }.sortedBy { if (it.optString("accent") == "General American") 0 else 1 }
+            .map { v -> Ui.Option(v.getString("id"), v.getString("display_name"), listOf(v.optString("gender"), v.optString("pitch").let { if (it.isEmpty()) "" else "$it pitch" }, v.optString("accent")).filter { it.isNotEmpty() }.joinToString(", ").lowercase()) }
+    }
+
+    fun phonic_voices() = get("https://api.phonic.ai/v1/voices?model=${Cfg.phonic_model}", "Authorization" to "Bearer ${Cfg.phonic_key}").getJSONArray("voices").each()
+        .map { v -> Ui.Option(v.getString("id"), v.getString("name"), (listOf(v.optString("gender")) + (v.optJSONArray("style_tags")?.let { t -> (0 until t.length()).map(t::getString) } ?: emptyList())).joinToString(", ").lowercase()) }
+
+    fun brain_models() = get(Cfg.brain_url.trimEnd('/') + "/models", "Authorization" to "Bearer ${Cfg.brain_key}").getJSONArray("data").each().map { Ui.Option(it.getString("id"), it.optString("name").ifEmpty { it.getString("id") }) }
 }

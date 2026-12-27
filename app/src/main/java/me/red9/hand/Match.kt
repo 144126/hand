@@ -88,6 +88,24 @@ object Match {
         return null
     }
 
+    /** Did he agree? Null when it is neither a yes nor a no. He says "okay" while thinking, so alone in a long sentence it does not count. */
+    fun yes(t: String): Boolean? {
+        val w = t.lowercase().replace('’', '\'')
+        fun has(r: String) = Regex("\\b($r)\\b").containsMatchIn(w)
+        return when {
+            has("no|nope|nah|not|don't|dont|do not|stop|wait|cancel|never|leave it|hold on") -> false
+            has("yes|yea|yeah|yep|yup|go ahead|do it|confirm|confirmed|approve|approved|please do|proceed|delete it|pay it|remove it") -> true
+            has("y|ok|okay|sure|alright|go on|go|correct|fine") && w.trim().split(Regex("\\s+")).size <= 4 -> true
+            else -> null
+        }
+    }
+
+    /** gemini-3.8-live and up know "behavior"; older ones refuse the call when they see it. */
+    fun newer_live(model: String) = (Regex("gemini-(\\d+(?:\\.\\d+)?)-live").find(model)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0) >= 3.8
+
+    /** It promised another step ("let me…") instead of saying how it went. */
+    fun midway(t: String) = Regex("\\b(let me|let's|i'll|i will|now i|one sec|one moment|hold on|hang on|going to|gonna|next|checking|looking)\\b[^.!?]*[.!?…]*\\s*$", RegexOption.IGNORE_CASE).containsMatchIn(t.trim().takeLast(160))
+
     /** Models write numbers as 5, "5", "[5]" or 5.0. All mean 5. */
     fun number(v: Any?): Int? = when (v) { is Number -> v.toInt(); null -> null; else -> Regex("-?\\d+").find(v.toString())?.value?.toInt() }
     fun truth(v: Any?): Boolean = v == true || v is Number && v.toInt() != 0 || v?.toString()?.lowercase() in listOf("true", "yes", "on", "1")
