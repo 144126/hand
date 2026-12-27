@@ -43,7 +43,7 @@ Plain Kotlin and Android views. The only libraries are OkHttp and coroutines. Th
 
 ## Get it
 
-[fdroid.red9.me/hand](https://fdroid.red9.me/hand). Through F-Droid, Android does not grey out the accessibility switch, and updates come by themselves. `~/i/fdroid/publish` puts a new version there.
+[fdroid.red9.me/hand](https://fdroid.red9.me/hand). Through F-Droid, updates come by themselves. Most real phones still block the accessibility switch until you allow it once, see "First run" below. `~/i/fdroid/publish` puts a new version there.
 
 ## Build
 
@@ -56,7 +56,7 @@ echo "sdk.dir=/path/to/android/sdk" > local.properties
 
 A release build never has a key inside, so it is safe to publish. It is signed with the key named in `~/.config/hand/signing.properties` (`file`, `password`, `alias`), or the debug key if there is none.
 
-First run: turn on "hand" under accessibility. If the switch is grey, open the app's info page, tap ⋮, then "allow restricted settings". Then copy your keys and tap paste:
+First run: turn on "hand" under accessibility. If the switch is grey, tap it once and close the warning (this makes the menu item appear), open the app's info page, tap ⋮, then "allow restricted settings". Then copy your keys and tap paste:
 
 ```
 GEMINI_KEY=
