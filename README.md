@@ -41,6 +41,10 @@ So a model only has to say `tap(3)`. Every tool answers with what happened, the 
 
 Plain Kotlin and Android views. The only libraries are OkHttp and coroutines. The app is under 1 MB.
 
+## Get it
+
+[fdroid.red9.me/hand](https://fdroid.red9.me/hand). Through F-Droid, Android does not grey out the accessibility switch, and updates come by themselves. `~/i/fdroid/publish` puts a new version there.
+
 ## Build
 
 Needs JDK 17+ and the Android SDK (platform 35). Android 13 or newer on the phone.
