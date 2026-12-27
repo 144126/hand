@@ -46,21 +46,23 @@ Plain Kotlin and Android views. The only libraries are OkHttp and coroutines. Th
 Needs JDK 17+ and the Android SDK (platform 35). Android 13 or newer on the phone.
 
 ```sh
-cat > local.properties <<'EOP'
-sdk.dir=/path/to/android/sdk
-BRAIN_URL=https://your-openai-compatible-server/v1
-BRAIN_KEY=
-GEMINI_KEY=
-PHONIC_KEY=
-OWNER=your name
-EOP
+echo "sdk.dir=/path/to/android/sdk" > local.properties
 ./gradlew assembleRelease
-adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-Everything except `sdk.dir` is optional: whatever you leave out can be typed into settings. **Keys in `local.properties` end up inside the APK, so do not share an APK you built with them.**
+A release build never has a key inside, so it is safe to publish. It is signed with the key named in `~/.config/hand/signing.properties` (`file`, `password`, `alias`), or the debug key if there is none.
 
-First run: turn on "hand" under accessibility. If the switch is grey, open the app's info page, tap ⋮, then "allow restricted settings".
+First run: turn on "hand" under accessibility. If the switch is grey, open the app's info page, tap ⋮, then "allow restricted settings". Then copy your keys and tap paste:
+
+```
+GEMINI_KEY=
+PHONIC_KEY=
+BRAIN_URL=https://your-openai-compatible-server/v1
+BRAIN_KEY=
+OWNER=your name
+```
+
+One voice key and the brain are enough. The same lines in `local.properties` go into debug builds, to save typing while testing.
 
 ## Good to know
 

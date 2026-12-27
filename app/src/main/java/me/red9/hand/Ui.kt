@@ -12,9 +12,11 @@ import android.graphics.drawable.Drawable
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -96,6 +98,13 @@ object Ui {
         inputType = InputType.TYPE_CLASS_TEXT or when { secret -> InputType.TYPE_TEXT_VARIATION_PASSWORD; lines > 1 -> InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES; else -> 0 }
         maxLines = maxOf(1, lines)
         textCursorDrawable = android.graphics.drawable.GradientDrawable().apply { setColor(PAPER); setSize(dp(c, 2), dp(c, 20)) }
+    }
+
+    /** Enter sends. Long text still wraps onto more lines. */
+    fun sends(f: EditText, go: () -> Unit) {
+        f.imeOptions = EditorInfo.IME_ACTION_SEND
+        f.setRawInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        f.setOnEditorActionListener { _, a, e -> if (a == EditorInfo.IME_ACTION_SEND || e?.action == KeyEvent.ACTION_DOWN) { go(); true } else e != null }
     }
 
     fun column(c: Context, vararg v: View) = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; v.forEach(::addView) }

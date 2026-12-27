@@ -6,6 +6,7 @@ import android.Manifest.permission.READ_CONTACTS
 import android.Manifest.permission.RECORD_AUDIO
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
@@ -53,6 +54,7 @@ class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private var home: View? = null
     private var draft: EditText? = null
+    private companion object { var open = 0 }
     private var in_settings = false
     private val back = OnBackInvokedCallback { show_home() }
 
@@ -69,8 +71,9 @@ class MainActivity : Activity() {
     }
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); shared(i) }
-    override fun onStart() { super.onStart(); Hub.app_open.value = true; Brain.warm() }
-    override fun onStop() { Hub.app_open.value = false; super.onStop() }
+    // counted, because a second copy of this page starts before the first one stops
+    override fun onStart() { super.onStart(); Hub.app_open.value = ++open > 0; Brain.warm() }
+    override fun onStop() { Hub.app_open.value = --open > 0; super.onStop() }
     override fun onResume() { super.onResume(); if (!in_settings) setup() }
     override fun onDestroy() { ui.cancel(); super.onDestroy() }
 
@@ -92,6 +95,7 @@ class MainActivity : Activity() {
     // ---- home ----
 
     private lateinit var steps: LinearLayout
+    private lateinit var state: TextView
     private lateinit var list: ListView
 
     private fun show_home() {
@@ -101,7 +105,7 @@ class MainActivity : Activity() {
     }
 
     private fun make_home(): View {
-        val state = Ui.text(this, "", 14, Ui.QUIET).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        state = Ui.text(this, "", 14, Ui.QUIET).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         val head = Ui.row(this,
             Ui.column(this, Ui.text(this, "hand", 30, bold = true), state.at(top = 4)).at(0, weight = 1f),
             Ui.icon(this, R.drawable.ic_more, "settings") { show_settings() }).apply { setPadding(dp(context, 20), dp(context, 12), dp(context, 8), dp(context, 8)) }
@@ -119,6 +123,7 @@ class MainActivity : Activity() {
         val files = Ui.text(this, "", 14, Ui.QUIET).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE; minHeight = dp(context, 48); gravity = Gravity.CENTER_VERTICAL; pressable { synchronized(Hub.attached) { Hub.attached.removeAll { !it.told } }; Hub.chat_version.value++ } }
         val field = Ui.field(this, "type to hand", lines = 5).also { draft = it }
         fun send() { val t = field.text.toString(); field.setText(""); Hub.typed(t); list.setSelection(chat.count - 1) }
+        Ui.sends(field, ::send)
         val send = Ui.icon(this, R.drawable.ic_send, "send") { send() }
         val type = Ui.row(this, Ui.icon(this, R.drawable.ic_pic, "attach a picture or file") { startActivity(Intent(this, PickActivity::class.java).putExtra("in_app", true)) }, field.at(0, weight = 1f), send)
             .apply { setPadding(dp(context, 8), 0, dp(context, 8), dp(context, 8)) }
@@ -141,8 +146,7 @@ class MainActivity : Activity() {
                 c == Call.SPEAKING -> "talking"
                 c == Call.THINKING -> "thinking"
                 c != Call.OFF -> if (m) "on a call, you are muted" else "listening"
-                HandService.it == null -> "needs one switch before it can help"
-                else -> "ready"
+                else -> resting()
             }
             word.text = if (c == Call.OFF) "talk" else "end call"
             talk.contentDescription = word.text
@@ -196,7 +200,7 @@ class MainActivity : Activity() {
 
     // ---- first run ----
 
-    private class Step(val name: String, val why: String, val must: Boolean, val done: Boolean, val go: () -> Unit)
+    private class Step(val name: String, val why: String, val must: Boolean, val done: Boolean, val button: String = "turn on", val go: () -> Unit)
 
     @SuppressLint("BatteryLife")
     private fun setup() {
@@ -206,12 +210,14 @@ class MainActivity : Activity() {
                 val me = ComponentName(this, HandService::class.java).flattenToString()
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).putExtra(":settings:fragment_args_key", me).putExtra(":settings:show_fragment_args", Bundle().apply { putString(":settings:fragment_args_key", me) }))
             },
+            Step("your keys", "copy all your keys, then tap paste. they stay on this phone.", true, Cfg.ready, "paste") { paste_keys { note -> steps.findViewWithTag<TextView>("why")?.text = note } },
             Step("microphone", "so you can talk to it", true, hasPerm(RECORD_AUDIO)) { ask_for(RECORD_AUDIO) },
             Step("notifications", "so it can tell you when a job is done", false, hasPerm(POST_NOTIFICATIONS)) { ask_for(POST_NOTIFICATIONS) },
             Step("contacts and calls", "\"call mum\" works at once", false, hasPerm(READ_CONTACTS) && hasPerm(CALL_PHONE)) { ask_for(READ_CONTACTS, CALL_PHONE) },
             Step("files", "so it can find and read your files", false, Environment.isExternalStorageManager()) { startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, here)) },
             Step("keep running", "stops android from killing long jobs", false, getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, here)) },
         )
+        if (Hub.call.value == Call.OFF && Hub.task.value.isEmpty()) state.text = resting()
         steps.removeAllViews()
         val left = all.filter { !it.done && !(!it.must && Cfg.p.getBoolean("skip_setup", false)) }
         steps.visibility = if (left.isEmpty()) View.GONE else View.VISIBLE
@@ -226,11 +232,24 @@ class MainActivity : Activity() {
             return
         }
         steps.addView(Ui.text(this, "set up: ${all.count { it.done }} of ${all.size} done", 14, Ui.QUIET).at(top = 12, bottom = 8))
-        steps.addView(Ui.column(this, Ui.text(this, next.name, 20, bold = true), Ui.text(this, next.why, 16, Ui.QUIET).at(top = 6), Ui.button(this, "turn on", tap = next.go).at(top = 16)).apply {
+        steps.addView(Ui.column(this, Ui.text(this, next.name, 20, bold = true), Ui.text(this, next.why, 16, Ui.QUIET).apply { tag = "why" }.at(top = 6), Ui.button(this, next.button, tap = next.go).at(top = 16)).apply {
             background = Ui.cut(context, Ui.RAISED, Ui.EDGE, 14); val p = dp(context, 16); setPadding(p, p, p, p)
-            if (next.must && HandService.it == null) addView(Ui.button(context, "help, the switch is grey", false) { help() }.at(top = 8))
+            if (next.button == "paste") addView(Ui.button(context, "type them in", false) { show_settings() }.at(top = 8))
+            else if (HandService.it == null) addView(Ui.button(context, "help, the switch is grey", false) { help() }.at(top = 8))
         }.at())
     }
+
+    private fun paste_keys(say: (String) -> Unit) {
+        val t = getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        val got = Cfg.paste(t)
+        when {
+            got.isEmpty() -> say("no keys in what you copied. each line should look like GEMINI_KEY=abc123")
+            Cfg.ready || in_settings -> { if (in_settings) show_settings("got ${got.joinToString()}.") else setup() }
+            else -> say("got ${got.joinToString()}. still needed: " + listOfNotNull("GEMINI_KEY or PHONIC_KEY".takeIf { Cfg.gemini_key.isEmpty() && Cfg.phonic_key.isEmpty() }, "BRAIN_URL".takeIf { Cfg.brain_url.isEmpty() }).joinToString(" and "))
+        }
+    }
+
+    private fun resting() = if (HandService.it == null) "needs one switch before it can help" else if (!Cfg.ready) "needs your keys before it can help" else "ready"
 
     private fun help() {
         steps.removeAllViews()
@@ -251,7 +270,7 @@ class MainActivity : Activity() {
 
     // ---- settings ----
 
-    private fun show_settings() {
+    private fun show_settings(pasted: String = "") {
         in_settings = true
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
         val c = this
@@ -268,6 +287,8 @@ class MainActivity : Activity() {
         }
         fun flip(name: String, why: String, on: Boolean, save: (Boolean) -> Unit) = col.addView(Ui.row(c, Ui.column(c, Ui.text(c, name), Ui.text(c, why, 14, Ui.QUIET).at(top = 3)).at(0, weight = 1f, end = 12), Ui.Toggle(c, on, name, save).apply { flip(on) }).at(top = 16))
 
+        val note = Ui.text(c, pasted, 14, Ui.QUIET)
+        col.addView(Ui.button(c, "paste all keys", false) { paste_keys { note.text = it } }.at(top = 12)); col.addView(note.at(top = 6))
         title("live voice")
         val pair = Ui.row(c)
         fun choose() {
@@ -319,9 +340,10 @@ class MainActivity : Activity() {
         fun show() { out.text = rows.entries.joinToString("\n") { "${it.key}: ${it.value}" } }
         show()
         suspend fun go(name: String, f: suspend () -> Unit) { val t = System.nanoTime(); val r = withContext(Dispatchers.IO) { runCatching { f() } }; rows[name] = r.fold({ "works, %.1f s".format((System.nanoTime() - t) / 1e9) }, { "failed. ${it.message?.take(120)}" }); show() }
+        fun has(key: String) { if (key.isEmpty()) error("no key yet") }
         fun get(url: String, head: Pair<String, String>) = Hub.http.newCall(Request.Builder().url(url).header(head.first, head.second).build()).execute().use { if (!it.isSuccessful) error("check the key (${it.code})") }
-        launch { go("brain") { Brain.chat(JSONArray().put(org.json.JSONObject().put("role", "user").put("content", "Reply with: ok")), null) } }
-        launch { go("gemini") { get("https://generativelanguage.googleapis.com/v1beta/models/${Cfg.gemini_model}", "x-goog-api-key" to Cfg.gemini_key) } }
-        launch { go("phonic") { get("https://api.phonic.ai/v1/voices?model=${Cfg.phonic_model}", "Authorization" to "Bearer ${Cfg.phonic_key}") } }
+        launch { go("brain") { if (Cfg.brain_url.isEmpty()) error("no address yet"); Brain.chat(JSONArray().put(org.json.JSONObject().put("role", "user").put("content", "Reply with: ok")), null) } }
+        launch { go("gemini") { has(Cfg.gemini_key); get("https://generativelanguage.googleapis.com/v1beta/models/${Cfg.gemini_model}", "x-goog-api-key" to Cfg.gemini_key) } }
+        launch { go("phonic") { has(Cfg.phonic_key); get("https://api.phonic.ai/v1/voices?model=${Cfg.phonic_model}", "Authorization" to "Bearer ${Cfg.phonic_key}") } }
     }
 }

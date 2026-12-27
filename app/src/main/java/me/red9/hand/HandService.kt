@@ -52,6 +52,8 @@ class HandService : AccessibilityService() {
     @Volatile var last_scroll = 0L
     private var toast_text = ""
     private var toast_at = 0L
+    /** When each app last showed a message or notification: the only way some of them say "done". */
+    val spoke = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val names = HashMap<String, String>()
 
     class Note(val app: String, val text: String, val at: Long, val n: Notification?)
@@ -88,6 +90,7 @@ class HandService : AccessibilityService() {
 
     private fun note_or_toast(e: AccessibilityEvent) {
         val text = e.text.joinToString(" ").trim()
+        e.packageName?.let { spoke[it.toString()] = SystemClock.uptimeMillis() }
         if (e.className?.contains("Toast") == true) { toast_text = text; toast_at = SystemClock.uptimeMillis(); return }
         val n = e.parcelableData as? Notification
         if (n != null && (n.flags and Notification.FLAG_ONGOING_EVENT) != 0 || e.packageName == packageName) return

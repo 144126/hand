@@ -16,7 +16,6 @@ import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
-import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -175,9 +174,9 @@ class Orb(private val s: HandService) {
 
     fun open_bar() {
         close_bar()
-        val f = Ui.field(s, if (Hub.ask.value != null) "your answer" else "tell hand what to do", lines = 4).apply { imeOptions = EditorInfo.IME_ACTION_SEND; setRawInputType(inputType) }
+        val f = Ui.field(s, if (Hub.ask.value != null) "your answer" else "tell hand what to do", lines = 4)
         fun go() { val t = f.text.toString(); close_bar(); Hub.typed(t) }
-        f.setOnEditorActionListener { _, a, _ -> if (a == EditorInfo.IME_ACTION_SEND) { go(); true } else false }
+        Ui.sends(f, ::go)
         f.setOnKeyListener { _, k, _ -> if (k == KeyEvent.KEYCODE_BACK) { close_bar(); true } else false }
         val files = synchronized(Hub.attached) { Hub.attached.filter { !it.told } }
         val line = Ui.row(s, Ui.icon(s, R.drawable.ic_pic, "attach a picture or file") { close_bar(); pick() }, f.at(0, weight = 1f, start = 4, end = 4), Ui.icon(s, R.drawable.ic_send, "send") { go() })

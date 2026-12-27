@@ -114,6 +114,7 @@ object Worker {
         val been = HashMap<String, Int>()
         var round = 0 // how many times the most repeated step has led to the same place
         var told = 0
+        var pages = 0
         for (turn in 1..400) {
             while (true) { val more = inbox.tryReceive().getOrNull() ?: break; said += "\n$more"; log += msg("user", "The user says now: $more") }
             forget_old_screens(log)
@@ -147,10 +148,15 @@ object Worker {
                 val text = if (i < calls.length() - 1 && out.ok) out.text.substringBefore("\n\nSCREEN NOW:") else out.text
                 log += JSONObject().put("role", "tool").put("tool_call_id", c.optString("id")).put("content", text)
 
+                if (name == "web") pages++
                 // the same step ending on the same screen again means it is going round in circles
                 if (name != "wait") { val key = out.text.substringBefore('\n') + s.hands.seen.sig; val n = (been[key] ?: 0) + 1; been[key] = n; if (n > round) round = n }
             }
             if (shots.isNotEmpty()) log += msg("user", "The picture you asked for:", shots)
+            if (pages >= 6) {
+                pages = 0
+                log += msg("user", "You have read many pages now. If they answer it well enough, take the best number or fact and get on with the job. Only keep reading if the user asked for deep research.")
+            }
             if (round >= 3 && round > told) {
                 told = round
                 log += msg("user", "You have done the same step $round times and ended up on the same screen each time. It is not working. Try a truly different way. If something only the user can do is in the way (a sign in, a code, a payment, a missing app), call done and say exactly that.")

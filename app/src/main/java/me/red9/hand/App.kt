@@ -26,7 +26,7 @@ class App : Application() {
     }
 }
 
-/** Everything Ed can change. Personal builds start with the keys from local.properties. */
+/** Everything Ed can change. Test builds start with the keys from local.properties, the real one with none. */
 object Cfg {
     lateinit var p: SharedPreferences
 
@@ -63,6 +63,21 @@ object Cfg {
     var orb_x by S("")
     var orb_y by S("")
     var facts by S("")
+
+    val ready get() = (gemini_key.isNotEmpty() || phonic_key.isNotEmpty()) && brain_url.isNotEmpty()
+
+    /** Takes all the keys in one paste, one NAME=value a line. Returns what it understood. */
+    fun paste(t: String): List<String> = Match.keys(t).mapNotNull { (k, v) ->
+        when (k) {
+            "GEMINI_KEY" -> { gemini_key = v; "gemini" }
+            "PHONIC_KEY" -> { phonic_key = v; "phonic" }
+            "BRAIN_URL" -> { brain_url = v; "brain address" }
+            "BRAIN_KEY" -> { brain_key = v; "brain key" }
+            "BRAIN_MODEL" -> { brain_model = v; "brain model" }
+            "OWNER" -> { owner = v; "your name" }
+            else -> null
+        }
+    }
 }
 
 /** One line of the chat. who: 'e' Ed, 'h' hand, 's' a step hand took. */

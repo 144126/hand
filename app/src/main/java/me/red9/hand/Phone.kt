@@ -17,10 +17,12 @@ import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.Settings
 import android.view.KeyEvent
+import kotlinx.coroutines.delay
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -94,22 +96,48 @@ class Phone(private val s: HandService) {
         return runCatching { cm.setTorchMode(id, on); "Torch is ${if (on) "on" else "off"}." }.getOrElse { "The torch is busy (the camera may be open)." }
     }
 
-    fun media(key: Int) {
+    suspend fun media(key: Int): String {
         val am = s.getSystemService(AudioManager::class.java)
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key)); am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+        val stop = key == KeyEvent.KEYCODE_MEDIA_PAUSE
+        for (i in 1..20) { delay(100); if (am.isMusicActive != stop && i > 3) break }
+        return if (stop) (if (am.isMusicActive) "Pressed pause, but something is still playing." else "Paused.")
+        else if (am.isMusicActive) "It is playing." else "Pressed it, but nothing is playing. Open the music or video app and start something there."
     }
 
-    fun alarm(v: String): String {
+    /** Opens the phone's own new-contact form, already filled in, so it lands in the account Ed normally saves to. */
+    fun add_contact(v: String): String? {
+        val (name, number) = Match.contact(v) ?: return "Give a name and a number, like \"Bola, 08031234567\"."
+        return go(Intent(Intent.ACTION_INSERT, ContactsContract.Contacts.CONTENT_URI).putExtra(ContactsContract.Intents.Insert.NAME, name).putExtra(ContactsContract.Intents.Insert.PHONE, number), "new contact")
+    }
+
+    /** null when we are not allowed to look. */
+    fun has_contact(v: String): Boolean? {
+        if (!s.hasPerm(Manifest.permission.READ_CONTACTS)) return null
+        val (name, number) = Match.contact(v) ?: return false
+        fun tail(t: String) = t.filter(Char::isDigit).takeLast(9)
+        return contacts(name).any { tail(it.second) == tail(number) }
+    }
+
+    suspend fun alarm(v: String): String {
         val (h, m, label) = Match.clock(v) ?: return "Give a time like 07:30, or 7:30 pm wake up."
-        val e = go(Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, h).putExtra(AlarmClock.EXTRA_MINUTES, m).putExtra(AlarmClock.EXTRA_MESSAGE, label.ifEmpty { "hand" }).putExtra(AlarmClock.EXTRA_SKIP_UI, true), "alarm")
-        return e ?: "Alarm set for %02d:%02d.".format(h, m)
+        return ask_clock(Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, h).putExtra(AlarmClock.EXTRA_MINUTES, m).putExtra(AlarmClock.EXTRA_MESSAGE, label.ifEmpty { "hand" }), "Alarm set for %02d:%02d.".format(h, m))
     }
 
-    fun timer(v: String): String {
+    suspend fun timer(v: String): String {
         val sec = Match.seconds(v) ?: return "Give a length like 10 minutes or 1 hour 30 minutes."
-        val e = go(Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, sec).putExtra(AlarmClock.EXTRA_SKIP_UI, true), "timer")
-        return e ?: "Timer set for ${v.trim()}."
+        return ask_clock(Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, sec), "Timer set for ${v.trim()}.")
     }
+
+    /** Clock apps drop a second request that lands on top of the first, so each gets its own task, and only the clock's own message counts as done. */
+    private suspend fun ask_clock(i: Intent, done: String): String {
+        val t = SystemClock.uptimeMillis()
+        go(i.putExtra(AlarmClock.EXTRA_SKIP_UI, true).addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK), "clock")?.let { return it }
+        while (SystemClock.uptimeMillis() - t < 3000) { if ((spoke_at() ?: 0) >= t) return done; delay(40) }
+        return "The clock app was asked, but it did not say it worked. Open Clock and check."
+    }
+
+    private fun spoke_at() = target?.let { s.spoke[it] }
 
     fun contacts(name: String): List<Pair<String, String>> {
         if (!s.hasPerm(Manifest.permission.READ_CONTACTS)) return emptyList()
@@ -121,7 +149,7 @@ class Phone(private val s: HandService) {
         return out.values.toList()
     }
 
-    fun call(who: String): String {
+    suspend fun call(who: String): String {
         var number = who.trim(); var name = who
         if (number.count(Char::isDigit) < 3) {
             if (!s.hasPerm(Manifest.permission.READ_CONTACTS)) return "Contacts are not allowed yet. Ask for the number, or use the Phone app on screen."
@@ -131,8 +159,11 @@ class Phone(private val s: HandService) {
             name = pick.first; number = pick.second
         }
         val direct = s.hasPerm(Manifest.permission.CALL_PHONE)
-        return go(Intent(if (direct) Intent.ACTION_CALL else Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)), "phone")
-            ?: if (direct) "Calling $name." else "The number is on the dial pad. Tap the call button to ring $name."
+        go(Intent(if (direct) Intent.ACTION_CALL else Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)), "phone")?.let { return it }
+        if (!direct) { delay(800); return "The number is on the dial pad. Tap the call button to ring $name." }
+        val am = s.getSystemService(AudioManager::class.java)
+        for (i in 1..40) { if (am.mode == AudioManager.MODE_IN_CALL) return "Calling $name."; delay(100) }
+        return "The call to $name has not started yet. The phone may be asking which SIM to use, so look at the screen."
     }
 
     fun notifications(): String = synchronized(s.notes) {

@@ -5,9 +5,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// Keys for a personal build live in local.properties (never committed). Leave them out and the
-// app asks for them in its settings instead.
+// Test builds take their keys from local.properties (never committed). Release builds never carry
+// a key, so the APK is safe to publish: the app asks for them on first run.
 val local = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use(::load) }
+val keys = listOf("BRAIN_URL", "BRAIN_KEY", "GEMINI_KEY", "PHONIC_KEY", "OWNER")
+val signing = Properties().apply { file("${System.getProperty("user.home")}/.config/hand/signing.properties").takeIf { it.exists() }?.inputStream()?.use(::load) }
 
 android {
     namespace = "me.red9.hand"
@@ -19,14 +21,20 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
-        for (k in listOf("BRAIN_URL", "BRAIN_KEY", "GEMINI_KEY", "PHONIC_KEY", "OWNER"))
-            buildConfigField("String", k, "\"${local.getProperty(k, "")}\"")
+        for (k in keys) buildConfigField("String", k, "\"\"")
+    }
+    signingConfigs {
+        if (!signing.isEmpty) create("release") {
+            storeFile = file(signing.getProperty("file")); storePassword = signing.getProperty("password")
+            keyAlias = signing.getProperty("alias"); keyPassword = signing.getProperty("password")
+        }
     }
     buildTypes {
+        debug { for (k in keys) buildConfigField("String", k, "\"${local.getProperty(k, "")}\"") }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

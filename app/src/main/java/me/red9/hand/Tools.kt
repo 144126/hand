@@ -34,7 +34,7 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
     private val phone = Tool(
         "phone", "Do one instant thing on the phone without touching the screen. value is only needed where shown: " +
             "open (value: app name, web link or settings page such as \"wifi settings\"), back, home, recents, notifications (list them), notifications_panel, reply (value: \"1: text\", number from notifications), " +
-            "call (value: contact name or number), contacts (value: name), volume (value: 0-100, up, down), brightness (value: 0-100), torch (value: on, off), play, pause, next, previous, " +
+            "call (value: contact name or number), contacts (value: name), add_contact (value: \"Bola, 08031234567\"), volume (value: 0-100, up, down), brightness (value: 0-100), torch (value: on, off), play, pause, next, previous, " +
             "alarm (value: \"07:30 label\"), timer (value: \"10 minutes\"), copy (value: text), quick_settings, lock, screenshot, info (time, battery, internet)",
         listOf(P("action", "string", "Which thing to do.", options = ACTIONS), P("value", "string", "Extra detail, only for the actions that need it.", need = false)),
     ) { a -> phone_do(a.optString("action").lowercase().trim().replace(' ', '_').ifEmpty { "info" }, a.optString("value").trim()) }
@@ -283,7 +283,7 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
                 if (bad != null) return@touch screen(bad, false)
                 step("opened $v")
                 h.arrive(ph.target, h.seen.pkg, t)
-                screen("Opened $v.")
+                screen("Opened $v." + shortcut(h.seen.pkg))
             }
             "brightness" -> need("50") ?: touch {
                 val t = SystemClock.uptimeMillis(); val was = h.look().pkg
@@ -297,14 +297,32 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
             "scroll_down", "scroll_up" -> touch { screen(if (h.scroll(action.substringAfter('_'), null)) "Scrolled." else "This is the end.") }
             "notifications" -> Out(ph.notifications())
             "reply" -> need("1: on my way") ?: Out(ph.reply(v)).also { step("replied from a notification") }
-            "call" -> need("Mum") ?: Out(ph.call(v)).also { step("call: $v") }
+            "call" -> need("Mum") ?: touch { step("call: $v"); val r = ph.call(v); h.look(); screen(r) }
             "contacts" -> need("John") ?: Out(ph.contacts(v).joinToString("\n") { "${it.first}: ${it.second}" }.ifEmpty { "No contact matches \"$v\" (or contacts are not allowed yet)." })
+            "add_contact" -> need("Bola, 08031234567") ?: touch {
+                if (ph.has_contact(v) == true) return@touch Out("$v is already in the contacts. Nothing to do.")
+                val t = SystemClock.uptimeMillis()
+                val bad = ph.add_contact(v)
+                if (bad != null) return@touch screen(bad, false)
+                h.arrive(ph.target, h.seen.pkg, t)
+                val first = Match.contact(v)!!.first.substringBefore(' ')
+                fun save() = h.seen.items.firstOrNull { it.kind == "button" && (it.label.equals("save", true) || it.label.equals("done", true)) && it.node?.isEnabled == true }
+                fun mine() = h.seen.items.any { it.kind == "field" && it.node?.text?.contains(first, true) == true } // the form of the contact before this one may still be closing
+                for (i in 1..30) { if (mine() && save() != null) break; delay(100); h.look() }
+                val b = save()?.takeIf { mine() } ?: return@touch screen("The new contact form is open but not saved yet. Save it on the screen.", false)
+                h.tap(b)
+                for (i in 1..40) { if (ph.has_contact(v) ?: (save() == null)) break; delay(100); h.look() }
+                for (i in 1..15) { if (!mine()) break; delay(100); h.look() } // saved, but the form is still sliding away
+                val ok = ph.has_contact(v) ?: !mine()
+                step(if (ok) "saved contact $v" else "tried to save contact $v")
+                screen(if (ok) "Saved $v. Nothing more to do for this contact." else "Tapped Save for $v, but it is not in the contacts yet. Check the screen.", ok)
+            }
             "volume" -> need("50") ?: Out(ph.volume(v))
             "torch" -> Out(ph.torch(v.lowercase() !in listOf("off", "false", "0")))
-            "play" -> { ph.media(KeyEvent.KEYCODE_MEDIA_PLAY); Out("Playing.") }
-            "pause" -> { ph.media(KeyEvent.KEYCODE_MEDIA_PAUSE); Out("Paused.") }
-            "next" -> { ph.media(KeyEvent.KEYCODE_MEDIA_NEXT); Out("Next one.") }
-            "previous" -> { ph.media(KeyEvent.KEYCODE_MEDIA_PREVIOUS); Out("Previous one.") }
+            "play" -> Out(ph.media(KeyEvent.KEYCODE_MEDIA_PLAY))
+            "pause" -> Out(ph.media(KeyEvent.KEYCODE_MEDIA_PAUSE))
+            "next" -> Out(ph.media(KeyEvent.KEYCODE_MEDIA_NEXT))
+            "previous" -> Out(ph.media(KeyEvent.KEYCODE_MEDIA_PREVIOUS))
             "alarm" -> need("07:30 wake up") ?: Out(ph.alarm(v))
             "timer" -> need("10 minutes") ?: Out(ph.timer(v))
             "copy" -> need("text") ?: Out("Copied.").also { s.copy(v) }
@@ -313,11 +331,18 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
         }
     }
 
+    /** Models forget the quick way, so say it at the moment they start on the slow one. */
+    private fun shortcut(pkg: String) = when {
+        "clock" in pkg -> " To set an alarm or timer, do not tap around here: phone(\"alarm\", \"05:10 market\") or phone(\"timer\", \"10 minutes\") does it in one step."
+        "contacts" in pkg || "dialer" in pkg -> " To add someone, do not fill the form yourself: phone(\"add_contact\", \"Bola, 08031234567\") does it in one step. phone(\"contacts\", \"Bola\") looks someone up."
+        else -> ""
+    }
+
     companion object {
         const val LOCKED = "The phone is locked with a code only the user can enter. Ask them to unlock it, then try again."
         val GLOBAL = mapOf("back" to 1, "home" to 2, "recents" to 3, "notifications_panel" to 4, "quick_settings" to 5, "power_menu" to 6, "split_screen" to 7, "lock" to 8, "screenshot" to 9, "close_panel" to 15)
         private val PANELS = listOf("home", "recents", "notifications_panel", "quick_settings", "close_panel")
-        val ACTIONS = listOf("open", "back", "home", "recents", "scroll_down", "scroll_up", "notifications", "notifications_panel", "reply", "call", "contacts", "volume", "brightness", "torch", "play", "pause", "next", "previous", "alarm", "timer", "copy", "quick_settings", "close_panel", "split_screen", "power_menu", "lock", "screenshot", "info")
+        val ACTIONS = listOf("open", "back", "home", "recents", "scroll_down", "scroll_up", "notifications", "notifications_panel", "reply", "call", "contacts", "add_contact", "volume", "brightness", "torch", "play", "pause", "next", "previous", "alarm", "timer", "copy", "quick_settings", "close_panel", "split_screen", "power_menu", "lock", "screenshot", "info")
         private val ALIAS = mapOf("click" to "tap", "press" to "tap", "input" to "type", "input_text" to "type", "write" to "type", "swipe" to "gesture", "see" to "look", "read" to "read_all", "finish" to "done", "search" to "web", "read_file" to "files", "start_task" to "do_task")
 
         fun schema(t: Tool, up: Boolean) = JSONObject().put("type", if (up) "OBJECT" else "object")

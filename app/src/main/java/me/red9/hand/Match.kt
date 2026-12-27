@@ -37,7 +37,7 @@ object Match {
     }
 
     fun clock(v: String): Triple<Int, Int, String>? {
-        val m = Regex("(\\d{1,2})(?:[:.](\\d{2}))?\\s*([ap])?\\.?\\s*m?\\.?", RegexOption.IGNORE_CASE).find(v) ?: return null
+        val m = Regex("(\\d{1,2})(?:[:.](\\d{2}))?(?:\\s*([ap])\\.?\\s?m(?![a-z])\\.?)?", RegexOption.IGNORE_CASE).find(v) ?: return null
         var h = m.groupValues[1].toInt(); val min = m.groupValues[2].ifEmpty { "0" }.toInt()
         val ap = m.groupValues[3].lowercase()
         if (ap == "p" && h < 12) h += 12
@@ -46,9 +46,25 @@ object Match {
         return Triple(h, min, (v.removeRange(m.range)).trim(' ', ',', '-', ':'))
     }
 
+    /** NAME=value lines. A lone gemini key is known by its shape. */
+    fun keys(t: String): Map<String, String> {
+        val got = Regex("(?m)^\\s*([A-Za-z_]+)\\s*[=:]\\s*(\\S.*?)\\s*$").findAll(t).associate { it.groupValues[1].uppercase() to it.groupValues[2].trim('"', '\'') }.filterKeys { it.endsWith("_KEY") || it.startsWith("BRAIN_") || it == "OWNER" }
+        val lone = t.trim()
+        return if (got.isEmpty() && Regex("(AIza|AQ\\.)[\\w.-]{20,}").matches(lone)) mapOf("GEMINI_KEY" to lone) else got
+    }
+
+    /** "Bola, 0803 123 4567" or "Bola 0803..." -> name and number. */
+    fun contact(v: String): Pair<String, String>? {
+        val n = Regex("\\+?\\d[\\d ()-]{2,}").findAll(v).lastOrNull() ?: return null
+        val name = v.removeRange(n.range).trim(' ', ',', ':', ';', '-', '"')
+        return if (name.isEmpty()) null else name to n.value.trim()
+    }
+
     fun seconds(v: String): Int? {
-        var t = 0.0
-        for (m in Regex("(\\d+(?:\\.\\d+)?)\\s*(h|m|s)?", RegexOption.IGNORE_CASE).findAll(v)) t += m.groupValues[1].toDouble() * when (m.groupValues[2].lowercase()) { "h" -> 3600; "s" -> 1; else -> 60 }
+        fun of(n: String, unit: Int) = n.toDouble() * unit
+        val t = Regex("(\\d+(?:\\.\\d+)?)\\s*(h|hrs?|hours?|m|mins?|minutes?|s|secs?|seconds?)(?![a-z])", RegexOption.IGNORE_CASE).findAll(v)
+            .sumOf { of(it.groupValues[1], when (it.groupValues[2].lowercase()[0]) { 'h' -> 3600; 's' -> 1; else -> 60 }) }
+            .let { if (it > 0) it else of(Regex("\\d+(?:\\.\\d+)?").find(v)?.value ?: "0", 60) } // a bare number means minutes
         return t.toInt().takeIf { it in 1..86_400 }
     }
 

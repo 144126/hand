@@ -83,4 +83,29 @@ class PlainTest {
     @Test fun huge_screens_are_cut() = assertTrue(page(*Array(2000) { bit("text", "line number $it with some words") }).text.length < 9400)
 
     @Test fun numbers_match_positions() = page(bit("button", "A", true), bit("text", "b"), bit("button", "C", true)).items.forEachIndexed { i, it -> assertEquals(i + 1, it.n) }
+
+    @Test fun a_contact_is_a_name_and_a_number() {
+        assertEquals("Bola" to "08031234567", Match.contact("Bola, 08031234567"))
+        assertEquals("Aunty Ngozi 2" to "+234 803 123 4567", Match.contact("Aunty Ngozi 2: +234 803 123 4567"))
+        assertEquals(null, Match.contact("Bola"))
+        assertEquals(null, Match.contact("08031234567"))
+    }
+
+    @Test fun all_keys_come_in_one_paste() {
+        assertEquals(mapOf("GEMINI_KEY" to "abc", "BRAIN_URL" to "https://x.y/v1", "OWNER" to "Ada L"), Match.keys("my keys\nGEMINI_KEY=abc\n BRAIN_URL = \"https://x.y/v1\" \nsdk.dir=/x\nOWNER: Ada L"))
+        assertEquals(setOf("GEMINI_KEY"), Match.keys("AIza" + "x".repeat(35)).keys)
+        assertEquals(0, Match.keys("https://example.com/page").size)
+    }
+
+    @Test fun labels_do_not_change_the_time() {
+        assertEquals(Triple(5, 10, "market"), Match.clock("05:10 market"))
+        assertEquals(Triple(7, 30, "pray"), Match.clock("7:30 pray"))
+        assertEquals(Triple(19, 30, "meds"), Match.clock("7:30 p.m. meds"))
+        assertEquals(Triple(6, 0, "amaka"), Match.clock("6 amaka"))
+        assertEquals(600, Match.seconds("10 minutes for 2 eggs"))
+        assertEquals(5400, Match.seconds("1h30m"))
+        assertEquals(90, Match.seconds("1.5 min"))
+        assertEquals(300, Match.seconds("5"))
+        assertNull(Match.seconds("soon"))
+    }
 }
