@@ -97,7 +97,7 @@ class Orb(private val s: HandService) {
         for (i in 0..12) { val k = i / 12f; val x2 = xy.getOrElse(2) { xy[0] }; val y2 = xy.getOrElse(3) { xy[1] }; pts += (xy[0] + (x2 - xy[0]) * k).toInt() to (xy[1] + (y2 - xy[1]) * k).toInt() }
         if (areas().none { b -> pts.any { b.contains(it.first, it.second) } }) return@withContext null
         shown.forEach { (v, p) -> p.flags = p.flags or LayoutParams.FLAG_NOT_TOUCHABLE; wm.updateViewLayout(v, p) }
-        delay(50)
+        delay(80)
         suspend { withContext(Dispatchers.Main) { shown.forEach { (v, p) -> p.flags = p.flags and LayoutParams.FLAG_NOT_TOUCHABLE.inv(); wm.updateViewLayout(v, p) } } }
     }
 
@@ -216,7 +216,7 @@ class Orb(private val s: HandService) {
         }
         val old = strip_text.text.toString()
         if (old != t) { follow = old.isNotEmpty() && t.startsWith(old); strip_text.text = t; if (!follow) sv.scrollTo(0, 0) }
-        if (sv !in shown) place_strip()
+        if (sv !in shown || tall) place_strip()
         if (follow && SystemClock.uptimeMillis() - touched_at > 4000) sv.post { sv.smoothScrollTo(0, strip_text.height) }
     }
 
@@ -230,10 +230,12 @@ class Orb(private val s: HandService) {
     private fun place_strip() {
         val sv = strip ?: return
         val one = strip_text.lineHeight
-        val h = one * (if (tall) 5 else 1) + dp(s, 16)
         val gap = dp(s, 6)
+        val w = s.display_box().width() - size - gap * 4
+        strip_text.measure(View.MeasureSpec.makeMeasureSpec(w - dp(s, 24), View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
+        val h = one * (if (tall) strip_text.lineCount.coerceIn(1, 5) else 1) + dp(s, 16)
         val p = strip_at ?: window(0, 0).also { strip_at = it }
-        p.width = s.display_box().width() - size - gap * 4; p.height = h
+        p.width = w; p.height = h
         p.x = if (right_side()) gap else mark_at.x + size + gap
         p.y = (mark_at.y + (size - (one + dp(s, 16))) / 2).coerceAtMost(s.display_box().height() - h - dp(s, 32))
         put(sv, p)
