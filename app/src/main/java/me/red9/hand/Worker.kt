@@ -94,7 +94,7 @@ object Worker {
     fun forget() = synchronized(past) { past.clear() }
 
     private suspend fun work(task: String): String {
-        val s = HandService.it ?: return "hand is switched off. open the hand app and turn on “screen control” first."
+        val s = HandService.it ?: return "i cannot use the screen yet. open hand and tap “turn on” first."
         var said = task // everything Ed asked for in this job, for the money and delete check
         val tools = Tools(s) { said }
         val list = Tools.openai(tools.hands_on)

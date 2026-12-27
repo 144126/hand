@@ -171,7 +171,7 @@ object Voice {
 
     @Synchronized fun join() {
         if (on) return
-        val s = HandService.it ?: return Hub.note("turn on “screen control” first, then i can take calls.")
+        val s = HandService.it ?: return Hub.note("i cannot use the screen yet. open hand and tap “turn on”, then i can take calls.")
         if (!s.hasPerm(android.Manifest.permission.RECORD_AUDIO)) return Hub.note("i need the microphone. open hand and turn it on.")
         using = Cfg.voice
         if (key(using).isEmpty()) { if (key(other()).isNotEmpty()) using = other() else return Hub.note("no voice key yet. open hand, settings, and paste a gemini key.") }
