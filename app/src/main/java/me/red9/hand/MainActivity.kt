@@ -294,12 +294,12 @@ class MainActivity : Activity() {
         val pair = Ui.row(c)
         fun choose() {
             pair.removeAllViews()
-            for ((id, name, why) in listOf(Triple("gemini", "gemini", "free, sees pictures"), Triple("phonic", "phonic", "best at tools, uses credits"))) {
+            for ((id, name, why) in listOf(Triple("phonic", "phonic", "best at tools, uses credits"), Triple("gemini", "gemini", "free, sees pictures"))) {
                 val on = Cfg.voice == id; val ink = if (on) Ui.INK else Ui.PAPER
                 pair.addView(Ui.column(c, Ui.text(c, name, 18, ink, true), Ui.text(c, why, 13, if (on) Ui.INK else Ui.QUIET).at(top = 4)).apply {
                     background = if (on) Ui.cut(c, Ui.PAPER) else Ui.cut(c, Ui.RAISED, Ui.EDGE); setPadding(dp(c, 14), dp(c, 14), dp(c, 14), dp(c, 14)); isSelected = on
                     pressable { Voice.end(); Cfg.voice = id; choose() }
-                }.at(0, MATCH_PARENT, 1f, start = if (id == "phonic") 8 else 0))
+                }.at(0, MATCH_PARENT, 1f, start = if (id == "gemini") 8 else 0))
             }
         }
         choose(); col.addView(pair.at(top = 8)); say("if one drops or runs out, the other takes over by itself.")
@@ -307,16 +307,16 @@ class MainActivity : Activity() {
         fun few(vararg o: Pair<String, String>) = o.map { (id, about) -> Ui.Option(id, id, about) }
         fun later(box: Ui.Choice, load: () -> List<Ui.Option>) = ui.launch { withContext(Dispatchers.IO) { runCatching(load).getOrNull() }?.takeIf { it.isNotEmpty() }?.let { box.options = it; box.show() } }
 
-        field("gemini key", Cfg.gemini_key, true) { Cfg.gemini_key = it }
-        later(choice("gemini model", Cfg.gemini_model, few("gemini-4-live" to "", "gemini-3.8-live" to "")) { Cfg.gemini_model = it }, Lists::gemini_models)
-        later(choice("gemini voice", Cfg.gemini_voice, few("Puck" to "")) { Cfg.gemini_voice = it }, Lists::gemini_voices)
-        choice("gemini effort", Cfg.gemini_effort, few("minimal" to "fastest, one careful step at a time", "low" to "", "medium" to "", "high" to "thinks longest, slowest")) { Cfg.gemini_effort = it }
         field("phonic key", Cfg.phonic_key, true) { Cfg.phonic_key = it }
         choice("phonic model", Cfg.phonic_model, few("phonic-1.1" to "", "phonic-latest" to "always the newest", "phonic-1" to "", "phonic-0.5" to "")) { Cfg.phonic_model = it }
         later(choice("phonic voice", Cfg.phonic_voice, few("sabrina" to "")) { Cfg.phonic_voice = it }, Lists::phonic_voices)
         choice("phonic effort", Cfg.phonic_effort, few("high" to "best at using the phone", "standard" to "quicker")) { Cfg.phonic_effort = it }
         choice("phonic waits for you", Cfg.phonic_wait, listOf("eager" to "answers at once", "standard" to "", "relaxed" to "", "measured" to "", "patient" to "lets you stop and think", "very_patient" to "waits longest").map { (id, w) -> Ui.Option(id, id.replace('_', ' '), w) }) { Cfg.phonic_wait = it }
         choice("phonic speed", Cfg.phonic_speed, listOf("0.8", "0.9", "1", "1.1", "1.2", "1.3", "1.5").map { Ui.Option(it, "$it×") }) { Cfg.phonic_speed = it }
+        field("gemini key", Cfg.gemini_key, true) { Cfg.gemini_key = it }
+        later(choice("gemini model", Cfg.gemini_model, few("gemini-4-live" to "", "gemini-3.8-live" to "")) { Cfg.gemini_model = it }, Lists::gemini_models)
+        later(choice("gemini voice", Cfg.gemini_voice, few("Puck" to "")) { Cfg.gemini_voice = it }, Lists::gemini_voices)
+        choice("gemini effort", Cfg.gemini_effort, few("minimal" to "fastest, one careful step at a time", "low" to "", "medium" to "", "high" to "thinks longest, slowest")) { Cfg.gemini_effort = it }
         say("a change here starts with the next call.")
 
         title("second ai"); flip("let a second ai do the screen work", "off means the live voice does everything itself", Cfg.helper) { Voice.end(); Worker.stop("stopped"); Cfg.helper = it }

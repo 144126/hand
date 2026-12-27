@@ -19,8 +19,8 @@ android {
         applicationId = "me.red9.hand"
         minSdk = 33
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
         for (k in keys) buildConfigField("String", k, "\"\"")
     }
     signingConfigs {

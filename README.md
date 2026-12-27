@@ -3,7 +3,7 @@
 An Android app that uses your phone for you. You talk to it like a phone call, or type, and it taps, types, scrolls, reads and swipes in any app while you do something else.
 
 - **Live call over every app.** Tap the floating button and talk. It answers out loud, does the job in the background and tells you when it is done. You can interrupt it, add to a job, or say stop.
-- **Two minds.** A fast voice (Gemini Live or Phonic) does the talking. A second model that sees the screen (any OpenAI-compatible server, SubQ by default) does the tapping and the long jobs, so the talking never stalls.
+- **One mind.** Phonic 1.1 does the talking and the tapping. Gemini Live takes over by itself if Phonic drops or runs out of credit. A second model for the screen work is there as a switch, off by default.
 - **Floating button.** Tap for talk, mute, type, attach, words and stop. Hold to start or end a call. Drag it anywhere.
 - **Its words, one line high.** Beside the button. Scrolls by itself, drag to read back, tap for more lines, or turn it off.
 - **Pictures and files.** Attach them from anywhere, or share them to hand from another app.
@@ -12,10 +12,17 @@ An Android app that uses your phone for you. You talk to it like a phone call, o
 ## How it works
 
 ```
-your voice ⇄ Gemini Live / Phonic ──do_task──▶ Worker (SubQ) ──▶ Hands ──▶ any app
-                    ▲                              ▲              │
-                    └──── [task finished] ─────────┴── Eyes ◀─────┘
+you, by voice or typing ⇄ Phonic / Gemini Live ──tap(3)──▶ Hands ──▶ any app
+                                   ▲                                  │
+                                   └──── what happened, new screen ◀── Eyes
 ```
+
+One mind does it all: the live voice hears you, sees the screen list and presses the buttons itself. In our tests that beat voice plus a second model (5 to 12 s against 50 s and still lost, on the same small job), and the voice always knows what its hands are doing.
+
+- Typed words go to the same voice as if you had said them. With no call on, the line opens without sound and closes when the job is done.
+- Hang up in the middle and the job carries on, microphone off.
+- Speak while it works and the service drops the step it was waiting for. `Voice.cut` tells it what really happened, so it does not do it twice.
+- `Cfg.helper` ("let a second ai do the screen work" in settings) brings back the older split: the voice hands jobs to `Worker.kt` and any OpenAI-compatible server.
 
 The screen is read from Android's accessibility tree, not from pictures, and handed to the model as a short numbered list:
 
@@ -34,8 +41,8 @@ So a model only has to say `tap(3)`. Every tool answers with what happened, the 
 | `Hands.kt` | tap, type, scroll, swipe, and waiting for the app to settle |
 | `Phone.kt` | things that need no screen: open, call, alarm, timer, volume, files, web |
 | `Tools.kt` | the one list of tools, in the shape each API wants |
-| `Worker.kt` | the loop that does whole jobs |
-| `Voice.kt` | the call: microphone, speaker, Gemini and Phonic |
+| `Voice.kt` | the call and the job: microphone, speaker, Phonic and Gemini, one step after another |
+| `Worker.kt` | the second model, only when it is switched on |
 | `Orb.kt` | everything that floats |
 | `MainActivity.kt`, `Ui.kt` | the app itself, and its look |
 
