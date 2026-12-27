@@ -20,10 +20,16 @@ class Poke : BroadcastReceiver() {
             "tree" -> Hub.scope.launch(Dispatchers.Default) {
                 fun go(n: android.view.accessibility.AccessibilityNodeInfo, d: Int) {
                     val b = android.graphics.Rect().also(n::getBoundsInScreen)
-                    Log.i("hand", ".".repeat(d) + "${n.className?.toString()?.substringAfterLast('.')} t=${n.text?.take(40)} d=${n.contentDescription?.take(40)} h=${n.hintText} vis=${n.isVisibleToUser} imp=${n.isImportantForAccessibility} ed=${n.isEditable} cl=${n.isClickable} sc=${n.isScrollable} foc=${n.isFocused} lab=${n.labeledBy?.text} id=${n.viewIdResourceName} $b kids=${n.childCount}")
+                    Log.i("hand", ".".repeat(d) + "${n.className?.toString()?.substringAfterLast('.')} t=${n.text?.take(40)} d=${n.contentDescription?.take(40)} h=${n.hintText} vis=${n.isVisibleToUser} imp=${n.isImportantForAccessibility} ed=${n.isEditable} cl=${n.isClickable} lc=${n.isLongClickable} acts=${n.actionList.joinToString("|") { it.id.toString() }} sc=${n.isScrollable} foc=${n.isFocused} lab=${n.labeledBy?.text} id=${n.viewIdResourceName} $b kids=${n.childCount}")
                     for (k in 0 until n.childCount) n.getChild(k)?.let { go(it, d + 1) } ?: Log.i("hand", ".".repeat(d + 1) + "null child $k")
                 }
                 HandService.it!!.windows.forEach { w -> Log.i("hand", "WINDOW type=${w.type} ${w.title} focused=${w.isFocused}"); if (w.type == 1) w.root?.let { go(it, 1) } }
+            }
+            "hold" -> Hub.scope.launch(Dispatchers.Default) { // --es at "words" --es how node|finger
+                val h = HandService.it!!.hands; h.look()
+                val it = h.seen.items.first { x -> x.label.contains(i.getStringExtra("at")!!) }
+                val r = if (i.getStringExtra("how") == "node") it.node!!.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK) else h.press(it.box.exactCenterX(), it.box.exactCenterY(), 900)
+                Log.i("hand", "hold ${i.getStringExtra("how")} on ${it.label}: $r")
             }
             "read" -> Hub.scope.launch(Dispatchers.Default) {
                 val h = HandService.it!!.hands

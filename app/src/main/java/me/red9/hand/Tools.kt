@@ -143,7 +143,7 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
                 val t = SystemClock.uptimeMillis()
                 val before = h.seen.sig
                 val ok = when (kind) {
-                    "tap" -> h.finger(p.x, p.y); "double_tap" -> h.double_tap(p.x, p.y); "hold" -> h.press(p.x, p.y, 700)
+                    "tap" -> h.finger(p.x, p.y); "double_tap" -> h.double_tap(p.x, p.y); "hold" -> h.hold(p.x, p.y)
                     "swipe" -> h.swipe(p, q!!); "drag" -> h.drag(p, q!!); "zoom_in" -> h.pinch(p, true); "zoom_out" -> h.pinch(p, false)
                     else -> return@touch screen("No gesture called \"$kind\". Use tap, double_tap, hold, swipe, drag, zoom_in or zoom_out.", false)
                 }

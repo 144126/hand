@@ -99,9 +99,14 @@ class Hands(private val s: HandService, private val eyes: Eyes) {
         finger(it.box.exactCenterX(), it.box.exactCenterY())
     }
 
-    suspend fun hold(it: Item) {
-        if (it.node?.isLongClickable == true && it.node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return
-        press(it.box.exactCenterX(), it.box.exactCenterY(), 650)
+    suspend fun hold(it: Item): Boolean = hold(it.box.exactCenterX(), it.box.exactCenterY(), it.node)
+
+    /** Some lists take a long press only as an action, some only from a finger, and some offer the action without saying they are long-clickable. */
+    suspend fun hold(x: Float, y: Float, at: AccessibilityNodeInfo? = null): Boolean {
+        fun can(n: AccessibilityNodeInfo) = n.isLongClickable || n.actionList.any { it.id == AccessibilityNodeInfo.ACTION_LONG_CLICK }
+        val n = at ?: seen.items.filter { it.node != null && it.box.contains(x.toInt(), y.toInt()) && can(it.node) }.minByOrNull { it.box.width() * it.box.height() }?.node
+        if (n != null && can(n) && n.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return true
+        return press(x, y, 650)
     }
 
     suspend fun finger(x: Float, y: Float) = press(x, y, 20)
