@@ -116,12 +116,15 @@ class Hands(private val s: HandService, private val eyes: Eyes) {
 
     suspend fun swipe(a: PointF, b: PointF, ms: Long = 260) = play(listOf(stroke(a.x, a.y, b.x, b.y, 0, ms)), a.x, a.y, b.x, b.y)
 
-    /** Press, wait until the app picks the thing up, move, let go. */
+    /** Press until the app picks the thing up, move, rest a moment so the drop spot notices, let go. */
     suspend fun drag(a: PointF, b: PointF): Boolean {
-        val down = stroke(a.x, a.y, a.x, a.y, 0, 650, more = true)
-        if (!play(listOf(down), a.x, a.y, b.x, b.y)) return false
-        val path = Path().apply { moveTo(a.x, a.y); lineTo(b.x, b.y) }
-        return play(listOf(down.continueStroke(path, 0, 600, false)), a.x, a.y, b.x, b.y)
+        val far = floatArrayOf(a.x, a.y, b.x, b.y)
+        val down = stroke(a.x, a.y, a.x, a.y, 0, 20, more = true)
+        if (!play(listOf(down), *far)) return false
+        delay(900) // android ends a still stroke at once, whatever its length, but the finger stays down until the next one
+        val move = down.continueStroke(line(a.x, a.y, b.x, b.y), 0, 700, true)
+        if (!play(listOf(move), *far)) return false
+        return play(listOf(move.continueStroke(line(b.x, b.y, b.x, b.y), 0, 300, false)), *far)
     }
 
     suspend fun pinch(c: PointF, out: Boolean): Boolean {
@@ -131,12 +134,14 @@ class Hands(private val s: HandService, private val eyes: Eyes) {
         return play(listOf(stroke(c.x - from, c.y, c.x - to, c.y, 0, 350), stroke(c.x + from, c.y, c.x + to, c.y, 0, 350)), c.x, c.y)
     }
 
-    private fun stroke(x1: Float, y1: Float, x2: Float, y2: Float, at: Long, ms: Long, more: Boolean = false): StrokeDescription {
+    private fun stroke(x1: Float, y1: Float, x2: Float, y2: Float, at: Long, ms: Long, more: Boolean = false) = StrokeDescription(line(x1, y1, x2, y2), at, ms, more)
+
+    /** Kept on the screen: android refuses a movement that leaves it. */
+    private fun line(x1: Float, y1: Float, x2: Float, y2: Float): Path {
         val b = s.display_box()
         fun fx(v: Float) = v.coerceIn(1f, b.width() - 2f)
         fun fy(v: Float) = v.coerceIn(1f, b.height() - 2f)
-        val p = Path().apply { moveTo(fx(x1), fy(y1)); if (x1 != x2 || y1 != y2) lineTo(fx(x2), fy(y2)) }
-        return StrokeDescription(p, at, ms, more)
+        return Path().apply { moveTo(fx(x1), fy(y1)); if (x1 != x2 || y1 != y2) lineTo(fx(x2), fy(y2)) }
     }
 
     private suspend fun play(strokes: List<StrokeDescription>, vararg xy: Float): Boolean {

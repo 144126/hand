@@ -31,6 +31,10 @@ class Poke : BroadcastReceiver() {
                 val r = if (i.getStringExtra("how") == "node") it.node!!.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK) else h.press(it.box.exactCenterX(), it.box.exactCenterY(), 900)
                 Log.i("hand", "hold ${i.getStringExtra("how")} on ${it.label}: $r")
             }
+            "drag" -> Hub.scope.launch(Dispatchers.Default) { // --es at "x1,y1,x2,y2" in pixels
+                val (a, b, c2, d) = i.getStringExtra("at")!!.split(',').map(String::toFloat)
+                Log.i("hand", "drag: ${HandService.it!!.hands.drag(android.graphics.PointF(a, b), android.graphics.PointF(c2, d))}")
+            }
             "read" -> Hub.scope.launch(Dispatchers.Default) {
                 val h = HandService.it!!.hands
                 val t = LongArray(10) { val a = System.nanoTime(); h.look(); (System.nanoTime() - a) / 1000 }
