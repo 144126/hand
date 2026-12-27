@@ -73,7 +73,7 @@ class Gemini(private val tools: List<Tool>) : Live(sees = true) {
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", Voice.prompt()))))
             .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", Tools.gemini(tools)))) // google's own search is refused on free keys
             // people pause in the middle of a sentence: wait a little before taking the turn
-            .put("realtimeInputConfig", JSONObject().put("automaticActivityDetection", JSONObject().put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW").put("silenceDurationMs", 700)))
+            .put("realtimeInputConfig", JSONObject().put("automaticActivityDetection", JSONObject().put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW").put("silenceDurationMs", 900)))
             .put("inputAudioTranscription", JSONObject()).put("outputAudioTranscription", JSONObject())
             // a small memory window keeps answers fast and stays inside the free limit of 65k tokens a minute
             .put("contextWindowCompression", JSONObject().put("triggerTokens", "24000").put("slidingWindow", JSONObject().put("targetTokens", "9000")))
@@ -161,6 +161,7 @@ object Voice {
     private var ed_line = StringBuilder()
     private var my_line = StringBuilder()
     @Volatile private var typed_line = ""
+    private val heard = ArrayDeque<Pair<Long, String>>() // his own words on this call, for the hands
     private var hushed = false // muted by a phone call, not by Ed
     private var mode_watch: AudioManager.OnModeChangedListener? = null
 
@@ -249,15 +250,23 @@ object Voice {
 
     fun said(t: String) {
         if (t.isEmpty()) return
-        if (ed_line.isNotEmpty()) { Hub.add('e', ed_line.toString()); ed_line.clear() }
+        if (ed_line.isNotEmpty()) { Hub.add('e', ed_line.toString()); keep(ed_line.toString()); ed_line.clear() }
         my_line.append(t)
         Hub.caption.value = my_line.toString().trim()
     }
 
     private fun write_down() {
-        if (ed_line.isNotEmpty()) Hub.add('e', ed_line.toString())
+        if (ed_line.isNotEmpty()) { Hub.add('e', ed_line.toString()); keep(ed_line.toString()) }
         if (my_line.isNotEmpty()) Hub.add('h', my_line.toString())
         ed_line.clear(); my_line.clear()
+    }
+
+    private fun keep(t: String) = synchronized(heard) { heard.addLast(System.currentTimeMillis() to t.trim()); while (heard.size > 40) heard.removeFirst() }
+
+    /** What he said out loud after this moment, word for word. The voice model shortens things; the hands should not have to guess. */
+    fun words_after(t: Long): List<Pair<Long, String>> {
+        val now = ed_line.toString().trim()
+        return synchronized(heard) { heard.filter { it.first > t } } + if (now.isNotEmpty() && Hub.ed_at > t) listOf(Hub.ed_at to now) else emptyList()
     }
 
     fun speak(b64: String) { if (b64.isNotEmpty()) out.add(Base64.decode(b64, Base64.DEFAULT)) }
@@ -418,13 +427,15 @@ HOW TO TALK
 - Like a calm, quick friend. One or two short sentences. No lists, no reading out links or symbols.
 - They may be in any app while you talk. They do not see a chat.
 - If a sound was not meant for you, stay silent.
+- They stop to think in the middle of a sentence. If it ends on "and", "the", "um", "to" or is clearly not finished, use no tool yet: say only "mm-hm" and wait for the rest.
 
 WHICH TOOL
 1. One instant thing (open an app, go back, scroll, volume, torch, alarm, timer, call someone, read or reply to notifications, battery): phone.
-2. Anything else on the phone (send a message, find something in an app, change a setting, order, book, post, read a chat, use a file, any job with several steps): do_task. Put every detail in. Then say something short like "on it" and keep chatting.
-3. A job is running and they add or change something, or answer its question: tell_task. They say stop or cancel: stop_task.
-4. They ask about what is on the screen: look.
-5. Weather, news or any fact you are not sure of: web. Say "let me check" first.
+2. Anything else on the phone (send a message, find something in an app, change a setting, order, book, post, read a chat, use a file, any job with several steps): do_task. This is you using your own hands while you keep talking. Pass on everything they asked for, leave nothing out, add nothing. Then say something short like "on it".
+3. A job is running and they add or change something, or answer its question: tell_task. They say stop, cancel, wait or no: stop_task at once.
+4. They ask what you are doing, or why something is moving or happening on the phone: status, then tell them. It is always you. Never say you are doing nothing without calling status first.
+5. They ask about what is on the screen: look.
+6. Weather, news or any fact you are not sure of: web. Say "let me check" first.
 Never ask which tool to use and never explain tools. If you are missing one detail that you truly need, ask for just that.
 
 NEWS FROM THE PHONE

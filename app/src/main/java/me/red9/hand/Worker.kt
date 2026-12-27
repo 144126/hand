@@ -64,8 +64,17 @@ object Worker {
     private var job: Job? = null
     private val inbox = Channel<String>(Channel.UNLIMITED)
     private val past = ArrayDeque<Pair<String, String>>()
+    @Volatile private var done_at = 0L // what he said before this belongs to an older job
 
     val running get() = job?.isActive == true
+
+    /** For the voice, so it always knows what its own hands are up to. */
+    fun status(): String {
+        val steps = Hub.lines().takeLast(30).filter { it.who == 's' }.takeLast(5).joinToString("; ") { it.text }
+        val last = synchronized(past) { past.lastOrNull() }
+        return if (running) "You are doing this right now: ${Hub.task.value}\nLast steps: $steps" + (Hub.ask.value?.let { "\nWaiting for the user to answer: ${it.text}" } ?: "")
+        else "Your hands are still. " + if (last == null) "No job has been done yet." else "Last job: ${last.first}\nHow it ended: ${last.second}"
+    }
 
     /** New job, or one more instruction for the job that is running. */
     @Synchronized fun say(text: String) {
@@ -75,6 +84,7 @@ object Worker {
         job = Hub.scope.launch {
             val end = try { work(text) } catch (e: CancellationException) { throw e } catch (e: Exception) { "i had to stop: ${e.message}" }
             synchronized(past) { past.addLast(text to end); while (past.size > 6) past.removeFirst() }
+            done_at = System.currentTimeMillis()
             Hub.task.value = ""
             Hub.caption.value = end
             if (Hub.call.value != Call.OFF) { Hub.add('s', "done"); Voice.event("[task finished] $end\nTell the user this in your own words, briefly.") }
@@ -85,6 +95,7 @@ object Worker {
     @Synchronized fun stop(why: String) {
         if (!running) return
         job?.cancel(); job = null
+        done_at = System.currentTimeMillis()
         Hub.task.value = ""
         Hub.ask.value = null
         if (why.isNotEmpty()) { Hub.add('s', why); Hub.caption.value = why }
@@ -115,8 +126,16 @@ object Worker {
         var round = 0 // how many times the most repeated step has led to the same place
         var told = 0
         var pages = 0
+        var heard_to = maxOf(done_at, System.currentTimeMillis() - 60_000) // his words since the last job, a minute back at most
         for (turn in 1..400) {
-            while (true) { val more = inbox.tryReceive().getOrNull() ?: break; said += "\n$more"; log += msg("user", "The user says now: $more") }
+            while (true) { val more = inbox.tryReceive().getOrNull() ?: break; said += "\n$more"; log += msg("user", "The user says now: $more\nIf this is a change of mind or a different job, drop the old one and do this.") }
+            val words = Voice.words_after(heard_to)
+            if (words.isNotEmpty()) {
+                heard_to = words.last().first
+                val t = words.joinToString(" ") { it.second }
+                said += "\n$t"
+                log += msg("user", if (turn == 1) "This is what the user really said out loud, word for word (a few words may be misheard): “$t”\nIf the job above left something out or got it wrong, follow their own words." else "Heard on the call just now: “$t”\nIf it changes or adds to this job, follow it. If it is only chat, or a question to the voice, ignore it and carry on.")
+            }
             forget_old_screens(log)
             val t0 = SystemClock.uptimeMillis()
             val m = Brain.chat(JSONArray(log), list, if (round > 2) "medium" else Cfg.brain_effort)

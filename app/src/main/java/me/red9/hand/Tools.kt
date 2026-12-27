@@ -184,12 +184,12 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
 
     /** For the live voice. Few, simple and all instant, so talking never stalls. */
     val voice: List<Tool> = listOf(
-        Tool("do_task", "Hand over anything that needs tapping, typing, reading apps or more than one step. A second mind that can see and use the whole phone does it in the background while you keep talking. It cannot hear the call, so put every detail in.", listOf(P("task", "string", "The full job in plain words, with every name, message and detail the user gave."))) { a ->
+        Tool("do_task", "Use your hands: anything that needs tapping, typing, reading apps or more than one step. They work in the background while you keep talking. Pass on everything the user asked for.", listOf(P("task", "string", "The full job in plain words, with every name, message and detail the user gave."))) { a ->
             val t = a.optString("task").trim()
             if (t.isEmpty()) return@Tool Out("task is missing. Say in one sentence what should be done.", ok = false)
             val was = Worker.running
             Worker.say(t)
-            Out(if (was) "A job was already running, so this was added to it. You will get a [task finished] line." else "Started. Tell the user you are on it. Do not say it is finished until a [task finished] line comes.")
+            Out(if (was) "Your hands were already busy, so they were told this too. You will get a [task finished] line." else "Started. Tell the user you are on it. Do not say it is finished until a [task finished] line comes.")
         },
         Tool("tell_task", "Pass something to the running job: a change, an extra detail, or the user's answer to its question.", listOf(P("message", "string", "What the user said."))) { a ->
             val t = a.optString("message").trim()
@@ -201,6 +201,7 @@ class Tools(private val s: HandService, private val task: () -> String = { "" })
                 else -> { Worker.say(t); Out("No job was running, so this was started as a new one.") }
             }
         },
+        Tool("status", "What your hands are doing on the phone right now, and what they did last. Call it whenever the user asks what you are doing or why the screen is moving.") { _ -> Out(Worker.status()) },
         Tool("stop_task", "Stop the running job at once.") { _ -> Out(if (Worker.running) { Worker.stop("stopped"); "Stopped." } else "Nothing was running.") },
         phone,
         web,
