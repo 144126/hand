@@ -106,6 +106,27 @@ object Match {
     /** It promised another step ("let me…") instead of saying how it went. */
     fun midway(t: String) = Regex("\\b(let me|let's|i'll|i will|now i|one sec|one moment|hold on|hang on|going to|gonna|next|checking|looking)\\b[^.!?]*[.!?…]*\\s*$", RegexOption.IGNORE_CASE).containsMatchIn(t.trim().takeLast(160))
 
+    /** Are these words on the screen, as whole words and not on a button that is still greyed out? */
+    fun shows(screen: String, words: String): Boolean {
+        val r = Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(words.trim().trim('"')) + "(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+        return screen.lines().any { "greyed out" !in it && r.containsMatchIn(it) }
+    }
+
+    private val INSTALL = Regex("\\b(install\\w*|download\\w*|play store|open|ready|finish\\w*|complete\\w*|done)\\b", RegexOption.IGNORE_CASE)
+
+    /** Which of these waits (words, job) an app landing on the phone ends. One that names the app wins over one that only says "installed". */
+    fun waits_for(app: String, update: Boolean, waits: List<Pair<String, String>>): List<Int> {
+        fun named(t: String) = norm(app).let { it.length > 1 && it in norm(t) }
+        val mine = waits.indices.filter { named(waits[it].first) }.ifEmpty { waits.indices.filter { INSTALL.containsMatchIn(waits[it].first) && named(waits[it].second) } }
+        return mine.ifEmpty { if (update) emptyList() else waits.indices.filter { INSTALL.containsMatchIn(waits[it].first) && Regex("install|download|play store", RegexOption.IGNORE_CASE).containsMatchIn(waits[it].first + waits[it].second) } }
+    }
+
+    /** "go on", "ok continue": these words only make sense together with the job before them. */
+    fun go_on(t: String) = Regex("(?:\\W*(?:ok|okay|yes|yeah|please|now|so|and|then|just|it|go on|go ahead|go|continue|carry on|keep going|proceed|resume|finish|do it|next))+\\W*", RegexOption.IGNORE_CASE).matches(t)
+
+    private val SMALL = "a about an and are as at be by can did do does for from get had has have how i in is it its me my name of on or our should that the their there these this to use using was we were what when where which who why will with would you your they them their".split(' ').toSet()
+    fun words(t: String) = Regex("[\\p{L}\\p{N}]+").findAll(t.lowercase()).map { it.value }.filter { it !in SMALL }.toSet()
+
     /** Models write numbers as 5, "5", "[5]" or 5.0. All mean 5. */
     fun number(v: Any?): Int? = when (v) { is Number -> v.toInt(); null -> null; else -> Regex("-?\\d+").find(v.toString())?.value?.toInt() }
     fun truth(v: Any?): Boolean = v == true || v is Number && v.toInt() != 0 || v?.toString()?.lowercase() in listOf("true", "yes", "on", "1")

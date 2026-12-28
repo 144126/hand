@@ -16,6 +16,42 @@ class PlainTest {
         assertNull(Match.best("netflix", apps))
     }
 
+    @Test fun slow_things_are_noticed() {
+        assertTrue(Match.shows("[1] text \"x\"\n[2] button \"Open\"", "open"))
+        assertFalse(Match.shows("[2] button \"Open\" — greyed out", "open")) // the play store shows it while still installing
+        assertFalse(Match.shows("text \"Opening hours\"", "open"))
+        fun w(app: String, vararg l: Pair<String, String>, update: Boolean = false) = Match.waits_for(app, update, l.toList())
+        assertEquals(listOf(0), w("Opera", "Open" to "install opera from play store and open it"))
+        assertEquals(listOf(1), w("Spotify", "installed" to "get whatsapp installed", "spotify installed" to "get spotify"))
+        assertEquals(listOf(0), w("X: the app", "installed" to "get twitter"))
+        assertEquals(emptyList<Int>(), w("Opera", "your order is ready" to "order food"))
+        assertEquals(emptyList<Int>(), w("Chrome", "installed" to "install opera", update = true)) // the store updating things by itself
+    }
+
+    @Test fun go_on_means_the_job_before() {
+        for (t in listOf("go on", "Okay, continue.", "yes go ahead", "carry on please")) assertTrue(t, Match.go_on(t))
+        for (t in listOf("open mail", "go to settings", "")) assertFalse(t, Match.go_on(t))
+    }
+
+    @Test fun the_past_keeps_every_word_and_only_new_screens() {
+        val m = (1..5).map { Moment('t', "tap({n:$it})", "Tapped $it.\n\nSCREEN NOW:\npage$it", 1000L * it) } + Moment('e', "do it", "", 500) + Moment('h', "all done", "", 9000)
+        val t = Past.write(m, 9000 + 3 * 3600_000L, 100_000)
+        assertTrue(t, t.startsWith("They said: do it\nYou did: tap({n:1}) -> Tapped 1.\n"))
+        assertFalse(t, "page2" in t); assertTrue(t, "page3" in t && "page5" in t)
+        assertTrue(t, t.endsWith("You said: all done\n(3 hours later)"))
+        assertEquals("You said: all done\n(3 hours later)", Past.write(m, 9000 + 3 * 3600_000L, 50))
+    }
+
+    /** The numbers come from tools/leaf.py's reference run. */
+    @Test fun memory_model_gives_the_right_numbers() {
+        val d = java.io.File("src/main/assets"); val l = Leaf(d.resolve("leaf.bin").inputStream(), d.resolve("vocab.txt").inputStream())
+        val odd = "Café Zoë's café: ₦5,000 → “ok” 東京 snake_case unbelievableness 😀!"
+        assertEquals(listOf(101, 7668, 11199, 1005, 1055, 7668, 1024, 100, 1010, 2199, 1585, 1523, 7929, 1524, 1879, 1755, 7488, 1035, 2553, 23653, 2791, 100, 999, 102), l.ids(odd).toList())
+        val q = l.embed("when is my sister's birthday", true)
+        for ((t, want) in listOf("Ada, the user's sister, was born on 4 March." to 0.4755f, "The wifi password is on the fridge." to 0.1712f, odd to 0.1479f))
+            l.embed(t, false).let { v -> assertEquals(t, want, v.indices.sumOf { (v[it] * q[it]).toDouble() }.toFloat(), 0.01f) }
+    }
+
     @Test fun links_are_not_apps() {
         for (l in listOf("https://bbc.com/news", "bbc.com", "docs.google.com/x", "tel:123", "market://details?id=a")) assertTrue(l, Match.is_link(l))
         for (l in listOf("whatsapp", "google maps", "wifi settings", "x")) assertFalse(l, Match.is_link(l))

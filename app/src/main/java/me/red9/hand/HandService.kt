@@ -6,9 +6,12 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -54,7 +57,7 @@ class HandService : AccessibilityService() {
     private var toast_at = 0L
     /** When each app last showed a message or notification: the only way some of them say "done". */
     val spoke = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    private val names = HashMap<String, String>()
+    private val names = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     class Note(val app: String, val text: String, val at: Long, val n: Notification?)
     /** Notifications since the service started, newest first. */
@@ -66,6 +69,7 @@ class HandService : AccessibilityService() {
         nm.createNotificationChannel(NotificationChannel("call", "live call", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel("ask", "questions and results", NotificationManager.IMPORTANCE_HIGH))
         orb = Orb(this)
+        registerReceiver(apps, IntentFilter().apply { listOf(Intent.ACTION_PACKAGE_ADDED, Intent.ACTION_PACKAGE_REMOVED, Intent.ACTION_PACKAGE_REPLACED).forEach(::addAction); addDataScheme("package") })
         Hub.scope.launch { // one place decides if we are in the foreground
             combine(Hub.call, Hub.task) { c, t -> (c != Call.OFF) to t }.collect { (calling, task) -> foreground(calling, task) }
         }
@@ -73,17 +77,29 @@ class HandService : AccessibilityService() {
 
     override fun onDestroy() {
         it = null
+        runCatching { unregisterReceiver(apps) }
+        Later.clear()
         Voice.end()
         Worker.stop("")
         orb?.remove()
         super.onDestroy()
     }
 
+    private val apps = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val pkg = i.data?.schemeSpecificPart ?: return
+            names.remove(pkg); phone.forget_apps()
+            val newer = i.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+            if (i.action == Intent.ACTION_PACKAGE_REMOVED && !newer) Later.removed(pkg)
+            if (pkg != packageName && (i.action == Intent.ACTION_PACKAGE_REPLACED || i.action == Intent.ACTION_PACKAGE_ADDED && !newer)) Later.installed(pkg, app_name(pkg), i.action == Intent.ACTION_PACKAGE_REPLACED)
+        }
+    }
+
     override fun onInterrupt() = Unit
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         if (e.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) return note_or_toast(e)
-        if (e.packageName == packageName) return
+        if (e.packageName == packageName && !Hub.app_open.value) return // our button and caption; with the app open they are gone, and it counts like any app
         last_event = SystemClock.uptimeMillis()
         when (e.eventType) { AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> last_window = last_event; AccessibilityEvent.TYPE_VIEW_SCROLLED -> last_scroll = last_event }
     }
@@ -105,6 +121,7 @@ class HandService : AccessibilityService() {
             notes.addFirst(Note(app, full, System.currentTimeMillis(), n))
             while (notes.size > 40) notes.removeLast()
         }
+        Later.noted(app_name(e.packageName?.toString().orEmpty()), full)
     }
 
     fun toast(): String? = toast_text.takeIf { it.isNotEmpty() && SystemClock.uptimeMillis() - toast_at < 3500 }

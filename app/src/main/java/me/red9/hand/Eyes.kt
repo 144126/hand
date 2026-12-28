@@ -46,15 +46,11 @@ class Eyes(private val s: HandService) {
             if (covered.any { it.contains(b) }) continue
             val root = w.root ?: continue
             val name = root.packageName?.toString().orEmpty()
-            if (name == s.packageName) { // never let it press its own switches
-                pkg = name
-                out.line("APP: hand (that is you, there is nothing to do in here). Open the app you need with phone(\"open\", \"…\").")
-                break
-            }
             val bit = build(root, walk, 0) ?: continue
             if (pkg.isEmpty()) {
                 pkg = name
-                out.line("APP: ${s.app_name(name)}" + (w.title?.takeIf { it.isNotBlank() && it.toString() != s.app_name(name) }?.let { " · $it" } ?: ""))
+                if (name == s.packageName) out.line("APP: hand (your own app: this chat, and your settings behind the settings button. Use it like any other app, but do not type to yourself in the chat.)")
+                else out.line("APP: ${s.app_name(name)}" + (w.title?.takeIf { it.isNotBlank() && it.toString() != s.app_name(name) }?.let { " · $it" } ?: ""))
             } else out.line("BEHIND IT: ${s.app_name(name)}")
             out.add(bit)
             covered += b

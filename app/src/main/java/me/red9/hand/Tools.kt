@@ -10,7 +10,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-class Out(val text: String, val pics: List<ByteArray> = emptyList(), val ok: Boolean = true)
+class Out(val text: String, val pics: List<ByteArray> = emptyList(), val ok: Boolean = true, val parked: Boolean = false)
 class P(val name: String, val type: String, val about: String, val need: Boolean = true, val options: List<String>? = null)
 class Tool(val name: String, val about: String, val params: List<P> = emptyList(), val run: suspend (JSONObject) -> Out)
 
@@ -35,7 +35,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
 
     private val phone = Tool(
         "phone", "Do one instant thing on the phone without touching the screen. value is only needed where shown: " +
-            "open (value: app name, web link or settings page such as \"wifi settings\"), back, home, recents, notifications (list them), notifications_panel, reply (value: \"1: text\", number from notifications), " +
+            "open (value: app name, web link or settings page such as \"wifi settings\"; \"hand settings\" are your own), back, home, recents, notifications (list them), notifications_panel, reply (value: \"1: text\", number from notifications), " +
             "call (value: contact name or number), contacts (value: name), add_contact (value: \"Bola, 08031234567\"), volume (value: 0-100, up, down), brightness (value: 0-100), torch (value: on, off), play, pause, next, previous, " +
             "alarm (value: \"07:30 label\"), timer (value: \"10 minutes\"), copy (value: text), quick_settings, lock, screenshot, info (time, battery, internet)",
         listOf(P("action", "string", "Which thing to do.", options = ACTIONS), P("value", "string", "Extra detail, only for the actions that need it.", need = false)),
@@ -47,10 +47,22 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
         Out(if (Match.is_link(q)) ph.web(q) else ph.search(q))
     }
 
-    private val remember = Tool("remember", "Save a lasting fact about the user for next time, such as who \"mum\" is in their contacts.", listOf(P("fact", "string", "One short sentence."))) { a ->
+    private val remember = Tool("remember", "Save something for good, in your long memory. Use it by yourself whenever they tell you something that will still matter later: people, likes, plans, how they want things done. If it changes something you already remember, give the old number in replaces.",
+        listOf(P("fact", "string", "One short sentence that makes sense on its own."), P("replaces", "integer", "The number of the old memory that is no longer true.", need = false), P("always", "boolean", "true only for a standing rule about how you must act every time.", need = false))) { a ->
         val f = a.optString("fact").trim()
-        if (f.isNotEmpty() && f !in Cfg.facts) Cfg.facts = (Cfg.facts.lines() + f).filter { it.isNotBlank() }.takeLast(60).joinToString("\n")
-        Out("Saved.")
+        if (Match.truth(a.opt("always"))) { if (f.isNotEmpty() && f !in Cfg.facts) Cfg.facts = (Cfg.facts.lines() + f).filter { it.isNotBlank() }.takeLast(60).joinToString("\n"); return@Tool Out("Saved as a rule you always follow.") }
+        val id = Memory.save(f, replaces = Match.number(a.opt("replaces"))?.toLong())
+        Out(if (id == 0L) "fact is empty. Say what to remember." else "Saved as #$id.", ok = id != 0L)
+    }
+
+    private val recall = Tool("recall", "Look in your long memory, by meaning. Use it whenever they mention something from before, or a person, place or plan you do not know.", listOf(P("question", "string", "What you want to know, in plain words."))) { a ->
+        val l = Memory.ask(a.optString("question"))
+        Out(if (l.isEmpty()) "Nothing in memory about that. Do not guess: say you do not remember, or ask." else l.joinToString("\n"))
+    }
+
+    private val forget = Tool("forget", "Delete one memory for good, when they ask you to.", listOf(P("id", "integer", "The memory's number, from recall."))) { a ->
+        val id = Match.number(a.opt("id"))?.toLong() ?: 0
+        if (Memory.forget(id)) Out("Forgotten.") else Out("There is no memory #$id. Find its number with recall first.", ok = false)
     }
 
     /** For the brain that works the screen. */
@@ -154,21 +166,38 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
                 screen(if (!ok) "Android cancelled the movement. Try again." else "Done: $kind." + if (h.seen.sig == before) " The list looks the same; if you expected a change, call look()." else "", ok)
             }
         },
-        Tool("wait", "Wait for something slow, up to ${if (live) "20 seconds" else "10 minutes"}, without doing anything. Ends early when the words in until appear.", listOf(P("seconds", "integer", "Longest time to wait."), P("until", "string", "Words to wait for.", need = false))) { a ->
-            val sec = (Match.number(a.opt("seconds")) ?: 5).coerceIn(1, if (live) 20 else 600)
-            val q = a.optString("until").trim().lowercase()
+        Tool("wait", "Wait for something slow. " + (if (live) "If it takes long, the phone keeps watching by itself, you are free, and a [phone] line tells you when it happened. seconds=0 stops all waiting." else "Up to 10 minutes. Ends early when the words in until appear."),
+            listOf(P("seconds", "integer", "Longest time to wait."), P("until", "string", "Words that will show up on the screen or in a notification when it is ready. For an app that is being installed: \"installed\".", need = false))) { a ->
+            val sec = (Match.number(a.opt("seconds")) ?: 5).coerceIn(0, if (live) 3600 else 600)
+            if (sec == 0) { Later.clear(); return@Tool Out("Not waiting for anything any more.") }
+            val q = a.optString("until").trim()
             step(if (q.isEmpty()) "waiting" else "waiting for “$q”")
             val from = SystemClock.uptimeMillis()
-            val end = from + sec * 1000L
-            val was = h.busy.withLock { h.look() }.sig
-            var hit = false
-            while (!hit && SystemClock.uptimeMillis() < end) {
+            val end = from + (if (!live) sec else if (q.isEmpty() && sec <= 20) sec else minOf(sec, 10)) * 1000L
+            val was = h.busy.withLock { h.look() }
+            fun up(x: Screen) = x.pkg != s.packageName && Match.shows(x.text, q) // our own chat always has the words in it
+            var hit = q.isNotEmpty() && up(was)
+            var app: String? = null
+            while (!hit && SystemClock.uptimeMillis() < end && !(live && Voice.spoken_over)) {
+                app = if (q.isEmpty()) null else Later.landed(q, task(), from - 120_000)
+                if (app != null) break
                 delay(minOf(400L, end - SystemClock.uptimeMillis()).coerceAtLeast(1))
                 val now = h.busy.withLock { h.look() }
                 // short waits are for loading: stop as soon as something new has come up and gone quiet
-                hit = if (q.isNotEmpty()) now.text.lowercase().contains(q) else sec <= 20 && now.sig != was && !now.loading && SystemClock.uptimeMillis() - s.last_event > 600
+                hit = if (q.isNotEmpty()) up(now) else sec <= 20 && now.sig != was.sig && !now.loading && SystemClock.uptimeMillis() - s.last_event > 600
             }
-            screen(if (q.isEmpty()) "Waited ${(SystemClock.uptimeMillis() - from + 500) / 1000} seconds." else if (hit) "\"$q\" appeared." else "\"$q\" has not appeared after $sec seconds." + if (live) " Call wait again to keep waiting." else "", q.isEmpty() || hit)
+            val gone = (SystemClock.uptimeMillis() - from + 500) / 1000
+            when {
+                app != null -> screen("“$app” is installed.")
+                hit && q.isNotEmpty() -> screen("“$q” is on the screen.")
+                live && (q.isNotEmpty() || sec > 20) -> {
+                    val most = if (q.isEmpty()) sec - gone.toInt() else maxOf(sec, 900)
+                    val home = was.pkg == s.packageName || "launcher" in was.pkg
+                    Later.add(Wait(q, task(), if (home) "" else was.pkg, SystemClock.uptimeMillis() + most * 1000L, most))
+                    Out("Not yet. The phone is watching for it now, and a [phone] line will tell you the moment it happens. Tell the user in a few words that you will carry on then, and stop there. Do not call wait again. They can use the phone for other things.", parked = true)
+                }
+                else -> screen(if (q.isEmpty()) "Waited $gone seconds." else "\"$q\" has not appeared after $sec seconds.", q.isEmpty())
+            }
         },
         phone,
         web,
@@ -180,7 +209,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
         Tool("ask", "Ask the user one short question and wait for the answer. Only for a choice that truly is theirs, or a password or unlock only they can do.", listOf(P("question", "string", "One short question."))) { a ->
             Out("The user answered: " + Hub.ask(a.optString("question"), false) + "\n\n" + h.busy.withLock { h.look(); now() })
         },
-        remember,
+        remember, recall, forget,
         Tool("done", "Finish. Only call this when the screen shows the whole job worked, or when it truly cannot be done.", listOf(P("message", "string", "What to tell the user, one or two short sentences. Include any answer they asked for."))) { a -> Out(a.optString("message")) },
     )
 
@@ -216,7 +245,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
                 else Out(scr.text.take(2500) + "\nIn the picture: " + Brain.see(pic, a.optString("question").ifEmpty { "Describe what is on this phone screen in three sentences." }))
             }
         },
-        remember,
+        remember, recall, forget,
         Tool("hang_up", "End the call when the user says goodbye. A running job carries on by itself.") { _ -> Voice.leave_after_speech(); Out("Say a two word goodbye.") },
     )
 

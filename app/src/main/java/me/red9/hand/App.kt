@@ -22,7 +22,9 @@ class App : Application() {
         super.onCreate()
         Cfg.p = getSharedPreferences("hand", MODE_PRIVATE)
         Hub.dir = filesDir
+        Memory.open(this)
         Hub.load()
+        Past.load(Hub.lines())
     }
 }
 
@@ -70,6 +72,10 @@ object Cfg {
     var orb_x by S("")
     var orb_y by S("")
     var facts by S("")
+
+    // where the last gemini call can be picked up again, for two hours
+    var gemini_handle by S("")
+    var gemini_handle_at by S("")
 
     val ready get() = (gemini_key.isNotEmpty() || phonic_key.isNotEmpty()) && (!helper || brain_url.isNotEmpty())
 
@@ -131,15 +137,16 @@ object Hub {
 
     @Synchronized fun lines(): List<Line> = ArrayList(chat)
 
-    @Synchronized fun add(who: Char, text: String) {
+    @Synchronized fun add(who: Char, text: String, at: Long = System.currentTimeMillis()) {
         if (text.isBlank()) return
+        if (who != 's') Past.add(who, text, at = at)
         val l = Line(who, text.trim())
         chat += l
         if (chat.size > 400) { chat.subList(0, 100).clear(); save() } else runCatching { file.appendText(json(l)) }
         chat_version.value++
     }
 
-    @Synchronized fun clear() { chat.clear(); file.delete(); chat_version.value++ }
+    @Synchronized fun clear() { chat.clear(); file.delete(); Past.clear(); Gemini.handle = ""; Phonic.talk = ""; chat_version.value++ }
 
     @Synchronized fun load() {
         runCatching { file.forEachLine { l -> runCatching { JSONObject(l).let { chat += Line(it.getString("w")[0], it.getString("t")) } } } }
@@ -184,7 +191,7 @@ object Hub {
     }
 
     /** The stop button: whoever is working, stops. */
-    fun stop() { Worker.stop("stopped"); Voice.halt() }
+    fun stop() { Later.clear(); Worker.stop("stopped"); Voice.halt() }
 }
 
 fun Context.hasPerm(p: String) = checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED

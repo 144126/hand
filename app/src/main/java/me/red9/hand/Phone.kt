@@ -38,7 +38,10 @@ class Phone(private val s: HandService) {
     class AppInfo(val name: String, val pkg: String)
 
     private var cached: List<AppInfo> = emptyList()
-    private var cached_at = 0L
+    @Volatile private var cached_at = 0L
+
+    /** An app came or went: what we knew is old. */
+    fun forget_apps() { cached_at = 0 }
 
     fun apps(): List<AppInfo> {
         if (System.currentTimeMillis() - cached_at > 60_000) {
@@ -57,6 +60,7 @@ class Phone(private val s: HandService) {
         val exact = apps().firstOrNull { it.name.equals(w, true) || it.pkg == w }
         if (exact == null && "setting" in low || low in SETTINGS || low == "settings") {
             val page = low.replace(Regex("\\b(the|open|settings?|page|for|of|in)\\b"), " ").replace(Regex("\\s+"), " ").trim()
+            if (Regex("(your |my |its )?(own )?(hand|own|yours?)( app)?").matches(page)) return go(Intent(s, MainActivity::class.java).putExtra("settings", true), "hand settings")
             val key = if (page.isEmpty()) "" else if (page in SETTINGS) page else Match.best(page, SETTINGS.keys.filter { it.isNotEmpty() })
             if (key != null) return go(Intent(SETTINGS[key]).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK), w)
             // "whatsapp settings": the page about that app

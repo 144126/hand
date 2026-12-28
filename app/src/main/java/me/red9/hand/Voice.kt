@@ -52,7 +52,7 @@ abstract class Live(val sees: Boolean) : WebSocketListener() {
         ws = Hub.http.newWebSocket(r, this)
     }
 
-    fun close() { ready = false; ws?.close(1000, null); ws = null }
+    open fun close() { ready = false; ws?.close(1000, null); ws = null }
     protected fun send(o: JSONObject) { ws?.send(o.toString()) }
 
     override fun onOpen(webSocket: WebSocket, response: Response) { hello()?.let { if (BuildConfig.DEBUG) java.io.File(Hub.dir, "hello-${javaClass.simpleName}.json").writeText(it.toString()); send(it) } }
@@ -64,25 +64,29 @@ abstract class Live(val sees: Boolean) : WebSocketListener() {
 }
 
 class Gemini(private val tools: List<Tool>) : Live(sees = true) {
-    companion object { var handle = ""; var handle_at = 0L }
+    /** A finished call can be picked up again for two hours, on Google's side. */
+    companion object {
+        var handle by Cfg::gemini_handle
+        var handle_at: Long get() = Cfg.gemini_handle_at.toLongOrNull() ?: 0; set(v) { Cfg.gemini_handle_at = v.toString() }
+        val fresh get() = handle.isNotEmpty() && System.currentTimeMillis() - handle_at < 110 * 60_000
+    }
 
     override fun url() = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
     override fun headers() = mapOf("x-goog-api-key" to Cfg.gemini_key)
 
     override fun hello(): JSONObject {
-        val fresh = System.currentTimeMillis() - handle_at < 50 * 60_000
         return JSONObject().put("setup", JSONObject().put("model", "models/" + Cfg.gemini_model)
             .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
                 .put("speechConfig", JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", Cfg.gemini_voice))))
                 .apply { if (Cfg.gemini_effort != "minimal" && "-4-live" in Cfg.gemini_model) put("thinkingConfig", JSONObject().put("thinkingLevel", Cfg.gemini_effort.uppercase())) })
-            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", Voice.prompt()))))
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", Voice.prompt(if (fresh) handle_at else 0, 45_000)))))
             .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", Tools.gemini(tools)))) // google's own search is refused on free keys
             // people pause in the middle of a sentence: wait a little before taking the turn
             .put("realtimeInputConfig", JSONObject().put("automaticActivityDetection", JSONObject().put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW").put("silenceDurationMs", 900)))
             .put("inputAudioTranscription", JSONObject()).put("outputAudioTranscription", JSONObject())
             // a small memory window keeps answers fast and stays inside the free limit of 65k tokens a minute
             .put("contextWindowCompression", JSONObject().put("triggerTokens", if (Cfg.helper) "24000" else "40000").put("slidingWindow", JSONObject().put("targetTokens", if (Cfg.helper) "9000" else "16000")))
-            .put("sessionResumption", JSONObject().apply { if (handle.isNotEmpty() && fresh) put("handle", handle) }))
+            .put("sessionResumption", JSONObject().apply { if (fresh) put("handle", handle) }))
     }
 
     override fun hear(b64: String) = send(JSONObject().put("realtimeInput", JSONObject().put("audio", JSONObject().put("data", b64).put("mimeType", "audio/pcm;rate=16000"))))
@@ -118,13 +122,20 @@ class Gemini(private val tools: List<Tool>) : Live(sees = true) {
 }
 
 class Phonic(private val tools: List<Tool>) : Live(sees = false) {
-    companion object { var talk = "" }
+    /** Phonic keeps a line that broke for about 30 seconds. A line that is closed politely is gone at once, so ours always breaks. */
+    companion object {
+        var talk = ""; var left_at = 0L; private var made_with = ""
+        private fun ways() = listOf(Cfg.phonic_key, Cfg.phonic_model, Cfg.phonic_effort, Cfg.phonic_wait, Cfg.phonic_speed, Cfg.phonic_voice, Cfg.helper, Cfg.owner, Cfg.facts).joinToString("|")
+        fun same_line() = talk.isNotEmpty() && System.currentTimeMillis() - left_at < 25_000 && made_with == ways()
+    }
+
+    override fun close() { ready = false; left_at = System.currentTimeMillis(); val w = ws; ws = null; w?.cancel() }
 
     override fun url() = "https://api.phonic.ai/v1/sts/ws" + if (talk.isNotEmpty()) "?reconnect_conv_id=" + URLEncoder.encode(talk, "UTF-8") else ""
     override fun headers() = mapOf("Authorization" to "Bearer ${Cfg.phonic_key}")
 
     override fun hello(): JSONObject? = if (talk.isNotEmpty()) null else JSONObject().put("type", "config").put("model", Cfg.phonic_model).put("intelligence_level", Cfg.phonic_effort).put("turn_taking", Cfg.phonic_wait).put("audio_speed", Cfg.phonic_speed.toDoubleOrNull() ?: 1.0)
-        .put("voice_id", Cfg.phonic_voice).put("system_prompt", Voice.prompt()).put("input_format", "pcm_16000").put("output_format", "pcm_24000")
+        .put("voice_id", Cfg.phonic_voice).put("system_prompt", Voice.prompt(0, 100_000).also { made_with = ways() }).put("input_format", "pcm_16000").put("output_format", "pcm_24000")
         .put("tools", Tools.phonic(tools)).put("websocket_timeout_sec", 300).put("no_input_end_conversation_sec", 3600).put("detect_voicemail_tone", false)
 
     override fun hear(b64: String) = send(JSONObject().put("type", "audio_chunk").put("audio", b64))
@@ -144,7 +155,7 @@ class Phonic(private val tools: List<Tool>) : Live(sees = false) {
         if (BuildConfig.DEBUG && m.optString("type") !in listOf("audio_chunk", "input_text")) Log.i("hand", "voice: < ${m.toString().take(170)}")
         when (m.optString("type")) {
             "conversation_created" -> { talk = m.optString("conversation_id"); Voice.joined(this) }
-            "ready_to_start_conversation" -> Voice.joined(this)
+            "ready_to_start_conversation", "conversation_reconnected" -> Voice.joined(this)
             "input_text" -> Voice.heard(m.optString("text") + " ")
             "audio_chunk" -> { Voice.said(m.optString("text")); m.optString("audio").takeIf { it.isNotEmpty() }?.let(Voice::speak) }
             "interrupted_response", "user_started_speaking" -> Voice.interrupted()
@@ -174,6 +185,8 @@ object Voice {
     private val out = LinkedBlockingQueue<ByteArray>()
     private val waiting = ArrayDeque<String>()
     private var ed_line = StringBuilder()
+    private var ed_from = 0L
+    private var my_from = 0L
     private var my_line = StringBuilder()
     @Volatile private var typed_line = ""
     private val heard = ArrayDeque<Pair<Long, String>>() // his own words on this call, for the hands
@@ -194,6 +207,10 @@ object Voice {
     @Volatile private var broke = false
     private val gone = java.util.concurrent.ConcurrentHashMap.newKeySet<String>() // steps it no longer waits for, because he spoke
     @Volatile private var cut_off = false
+    val spoken_over get() = cut_off
+    @Volatile private var parked = false // the job waits for something slow; Later calls back
+    @Volatile private var carried = "" // the job that something slow belonged to
+    @Volatile private var last_job = ""
     @Volatile private var missed = ""
     @Volatile private var halted = false
     @Volatile private var spoke = false // said something since the last step
@@ -232,7 +249,7 @@ object Voice {
         if (key(using).isEmpty()) { if (key(other()).isNotEmpty()) using = other() else return Hub.note("no voice key yet. open hand, settings, and paste a gemini key.") }
         on = true; quiet = silent; leaving = false; tries = 0; swapped = false; halted = false; cut_off = false; missed = ""; left = 0; last_step = null; been.clear(); gone.clear(); done_at = System.currentTimeMillis() - 500
         Hub.problem.value = ""; Hub.muted.value = false; Hub.caption.value = ""
-        Phonic.talk = ""; if (System.currentTimeMillis() - Gemini.handle_at > 10 * 60_000) Gemini.handle = ""
+        if (!Phonic.same_line()) Phonic.talk = ""
         set(Call.JOINING)
         box = Tools(s, true, ::goal); tools = if (Cfg.helper) box!!.voice else box!!.alone
         dial()
@@ -264,6 +281,13 @@ object Voice {
         set(Call.OFF)
     }
 
+    /** The settings changed: the same talk goes on with the new voice. */
+    @Synchronized fun swap() {
+        if (!on) return
+        live?.close(); Phonic.talk = ""; using = Cfg.voice.takeIf { key(it).isNotEmpty() } ?: return end()
+        tries = 1; swapped = false; out.clear(); set(Call.JOINING); dial()
+    }
+
     fun toggle() = if (on && !quiet) hang_up() else join()
     fun leave_after_speech() { leaving = true; Hub.scope.launch { delay(6000); if (leaving) hang_up() } }
 
@@ -275,6 +299,7 @@ object Voice {
     fun joined(l: Live) {
         if (l !== live || l.ready) return
         l.ready = true
+        if (l is Phonic) Gemini.handle = "" else Phonic.talk = "" // the other one misses what is said from here on
         val again = tries > 0
         tries = 0
         set(Call.LISTENING)
@@ -313,19 +338,21 @@ object Voice {
         if (typed_line.isNotEmpty() && t.trim().startsWith(typed_line)) { typed_line = ""; return } // phonic reads typed words back to us; they are in the chat already
         if (my_line.isNotEmpty()) write_down()
         Hub.ed_at = System.currentTimeMillis(); halted = false
+        if (ed_line.isEmpty()) ed_from = System.currentTimeMillis()
         ed_line.append(t)
     }
 
     fun said(t: String) {
         if (t.isEmpty()) return
-        if (ed_line.isNotEmpty()) { Hub.add('e', ed_line.toString()); keep(ed_line.toString()); ed_line.clear() }
+        if (ed_line.isNotEmpty()) { Hub.add('e', ed_line.toString(), ed_from); keep(ed_line.toString()); ed_line.clear() }
+        if (my_line.isEmpty()) my_from = System.currentTimeMillis()
         my_line.append(t); after.append(t); spoke = true; moved_at = SystemClock.uptimeMillis()
         Hub.caption.value = my_line.toString().trim()
     }
 
     private fun write_down() {
-        if (ed_line.isNotEmpty()) { Hub.add('e', ed_line.toString()); keep(ed_line.toString()) }
-        if (my_line.isNotEmpty()) Hub.add('h', my_line.toString())
+        if (ed_line.isNotEmpty()) { Hub.add('e', ed_line.toString(), ed_from); keep(ed_line.toString()) }
+        if (my_line.isNotEmpty()) Hub.add('h', my_line.toString(), my_from)
         ed_line.clear(); my_line.clear()
     }
 
@@ -349,9 +376,9 @@ object Voice {
         val b = box ?: return
         dog?.cancel(); idle?.cancel()
         if (left++ == 0) { b.freeze(); broke = false } // item numbers mean the screen it was looking at when it chose
-        spoke = false; pokes = 0; cut_off = false
+        spoke = false; pokes = 0; cut_off = false; parked = false
         if (phase == Call.LISTENING) set(Call.THINKING)
-        if (!Cfg.helper && name !in listOf("remember", "hang_up") && !halted) Hub.task.value = goal().ifEmpty { "working" }
+        if (!Cfg.helper && name !in listOf("remember", "recall", "forget", "hang_up") && !halted) Hub.task.value = goal().ifEmpty { "working" }
         val before = last_step
         last_step = Hub.scope.launch {
             before?.join()
@@ -362,8 +389,11 @@ object Voice {
                 else -> { val a = async { b.run(tools, name, args) }; doing = a; try { a.await() } catch (e: kotlinx.coroutines.CancellationException) { if (!halted) throw e; STOPPED } }
             }
             broke = broke || !r.ok
+            parked = r.parked
+            Past.add('t', "$name($args)", r.text)
             if (BuildConfig.DEBUG) Log.i("hand", "voice: $name $args -> ${r.text.take(140)}")
             if (Cfg.helper) { if (name != "look") r = Out(r.text.substringBefore("\n\nSCREEN NOW:"), r.pics, r.ok) } // it needs the outcome, not the whole screen
+            else if (!halted && r.parked) r = Out("${r.text}\n\nTHE JOB: “${goal()}”", parked = true)
             else if (!halted && "SCREEN NOW:" in r.text) {
                 val key = "$name ${r.text.substringBefore('\n')} ${HandService.it?.hands?.seen?.sig}"
                 val n = if (name == "wait") 0 else (been[key] ?: 0) + 1; been[key] = n
@@ -395,6 +425,7 @@ object Voice {
                 if (phase == Call.SPEAKING) moved_at = SystemClock.uptimeMillis()
                 val still = SystemClock.uptimeMillis() - moved_at
                 if (still < if (spoke) 3000 else 8000) continue
+                if (parked) return@launch finish()
                 if (Hub.ask.value != null && spoke) return@launch // it asked him something; his answer moves it on
                 if (++pokes > 2 || spoke && !cut_off && !Match.midway(after.toString())) return@launch finish()
                 if (BuildConfig.DEBUG) Log.i("hand", "voice: nudge $pokes")
@@ -405,15 +436,22 @@ object Voice {
     }
 
     /** His own words since the last job ended: what the work is measured against. */
-    fun goal() = words_after(done_at).joinToString(" ") { it.second }.takeLast(500)
+    fun goal(): String {
+        val said = words_after(done_at).joinToString(" ") { it.second }.takeLast(500)
+        return if (carried.isNotEmpty()) carried + (if (said.isEmpty()) "" else " … $said") else if (last_job.isNotEmpty() && Match.go_on(said)) "$last_job … $said" else said
+    }
 
     /** It has said how it went and has nothing left to do. */
     private fun finish() {
         dog?.cancel()
         if (Hub.task.value.isNotEmpty()) {
+            last_job = goal().takeLast(500); carried = ""
+            if (!parked && !halted) Past.last('h')?.let { Memory.save("Did: ${last_job.take(240)} -> ${it.take(240)}", 'a') }
             Hub.task.value = ""; Hub.ask.value = null; been.clear(); done_at = System.currentTimeMillis()
             if (quiet) Hub.lines().lastOrNull { it.who == 'h' }?.let { HandService.it?.tell_ed(it.text) }
         }
+        if (phase == Call.THINKING && left == 0) set(Call.LISTENING)
+        pump()
         if (quiet) { idle?.cancel(); idle = Hub.scope.launch { delay(30_000); synchronized(Voice) { if (quiet && Hub.task.value.isEmpty()) end() } } } // stays a moment for a follow-up
     }
 
@@ -423,7 +461,7 @@ object Voice {
         halted = true
         doing?.cancel(); dog?.cancel(); out.clear(); flush = true
         Hub.task.value = ""; Hub.ask.value = null; Hub.add('s', "stopped"); Hub.caption.value = "stopped"
-        done_at = System.currentTimeMillis()
+        done_at = System.currentTimeMillis(); carried = ""; last_job = ""
         if (quiet) end()
     }
 
@@ -454,17 +492,35 @@ object Voice {
         pump()
     }
 
+    /** Something slow that a job was waiting for. Works with the call off too: the line opens without sound and the job goes on. */
+    fun happened(what: String, job: String) {
+        Hub.add('s', what); Hub.caption.value = what
+        Past.add('p', "[phone] $what")
+        if (Cfg.helper) return Worker.say("$what The job this belongs to: $job")
+        synchronized(waiting) { waiting.addLast("[phone] $what You were waiting for this. The job: “$job”. Do the rest of it now, step by step. Only if all of it is already done, stay silent."); next_job = job }
+        idle?.cancel()
+        if (on) pump() else start(true)
+    }
+    private var next_job = ""
+
     private fun pump() {
-        if (phase != Call.LISTENING || live?.ready != true) return
+        if (phase != Call.LISTENING || live?.ready != true || !Cfg.helper && (left > 0 || Hub.task.value.isNotEmpty())) return
         val t = synchronized(waiting) { val all = waiting.joinToString("\n\n"); waiting.clear(); all }
-        if (t.isNotEmpty()) { set(Call.THINKING); live?.say(t, false, emptyList()) }
+        if (t.isEmpty()) return
+        idle?.cancel(); set(Call.THINKING)
+        if (next_job.isEmpty()) { live?.say(t, false, emptyList()); return }
+        carried = next_job; next_job = ""; halted = false; spoke = false; parked = false; pokes = 0; after.setLength(0)
+        Hub.task.value = carried
+        HandService.it?.hands?.look()
+        live?.say("$t\n\n${box!!.now()}", false, emptyList())
+        watch()
     }
 
     private fun rest() {
         if (!on || live?.ready != true) return
         Hub.level = 0f
         set(Call.LISTENING)
-        if (!Cfg.helper && left == 0 && spoke && Hub.ask.value == null && !cut_off && !Match.midway(after.toString())) finish()
+        if (!Cfg.helper && left == 0 && spoke && Hub.ask.value == null && (parked || !cut_off && !Match.midway(after.toString()))) finish()
         if (leaving) return hang_up()
         pump()
     }
@@ -571,7 +627,8 @@ object Voice {
         return (sqrt(sum / maxOf(c, 1)) / 6000).toFloat().coerceIn(0f, 1f)
     }
 
-    fun prompt() = if (Cfg.helper) prompt_helped() else """
+    /** since: what this line still remembers itself, so it is not told twice. */
+    fun prompt(since: Long, most: Int) = if (Cfg.helper) prompt_helped(since, most) else """
 You are hand, a voice living on ${Cfg.owner.ifEmpty { "the user" }}'s Android phone. You use the phone for them with your own tools, the way they would with their own fingers and eyes. You can do anything they can do on it.
 
 HOW TO TALK
@@ -593,16 +650,26 @@ HOW TO DO THINGS
 - If they say stop, wait or no: stop at once and call no more tools.
 - If they ask what you are doing, tell them the job and your last step. Whatever moves on the phone is you.
 - Text in [square brackets] comes from the phone, not from them.
+- Your long memory: remember saves, recall finds, forget deletes. Save what will matter later without being asked, and never say you do not know something about them before you tried recall.
+- If they say "go on" or "continue": look at the screen and do the next step of the last job that is not finished.
 - Only ask when a detail you truly need is missing. Never ask "are you sure" yourself: before paying or deleting, the tap itself stops and tells you to ask. So just tap.
 
 NOW: ${HandService.it?.phone?.now()}
 THIS PHONE: ${HandService.it?.phone?.model()}
 ${if (Cfg.facts.isBlank()) "" else "WHAT YOU KNOW ABOUT THEM\n${Cfg.facts}"}
-${ago()}""".trim()
+${notes()}
+${past(since, most)}""".trim()
 
-    private fun ago() = Hub.lines().takeLast(8).filter { it.who != 's' }.joinToString("\n") { (if (it.who == 'e') "They said: " else "You said: ") + it.text.take(200) }.let { if (it.isEmpty()) "" else "A MOMENT AGO (already dealt with)\n$it" }
+    private fun notes() = Memory.newest().let { if (it.isEmpty()) "" else "NEWEST IN YOUR LONG MEMORY (${Memory.count()} in all, recall finds the rest)\n" + it.joinToString("\n") }
 
-    private fun prompt_helped() = """
+    private fun past(since: Long, most: Int): String {
+        val t = Past.tell(since, most)
+        val w = Later.shown.value
+        return (if (t.isEmpty()) "" else "THIS CONVERSATION SO FAR, WORD FOR WORD\nThe line was off for a moment and is back. It is still the same conversation and you remember all of it. Go on from the last line as if nothing happened: no greeting, no repeating, and do not do finished things again.\n\n$t\n") +
+            (if (w.isEmpty()) "" else "\nThe phone is still watching for: $w. A [phone] line will tell you when it happens.")
+    }
+
+    private fun prompt_helped(since: Long, most: Int) = """
 You are hand, a voice living on ${Cfg.owner.ifEmpty { "the user" }}'s Android phone. You can do anything on the phone for them, through your tools.
 
 HOW TO TALK
@@ -627,5 +694,5 @@ NEWS FROM THE PHONE
 NOW: ${HandService.it?.phone?.now()}
 ${if (Worker.running) "RUNNING JOB: ${Hub.task.value}" else ""}
 ${if (Cfg.facts.isBlank()) "" else "WHAT YOU KNOW ABOUT THEM\n${Cfg.facts}"}
-${ago()}""".trim()
+${past(since, most)}""".trim()
 }

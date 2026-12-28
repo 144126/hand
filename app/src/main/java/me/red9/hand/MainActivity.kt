@@ -7,6 +7,7 @@ import android.Manifest.permission.RECORD_AUDIO
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ClipboardManager
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
@@ -21,6 +22,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
@@ -69,9 +71,10 @@ class MainActivity : Activity() {
         setContentView(root)
         show_home()
         if (b == null) shared(intent)
+        if (b == null && intent.getBooleanExtra("settings", false)) show_settings()
     }
 
-    override fun onNewIntent(i: Intent) { super.onNewIntent(i); shared(i) }
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); shared(i); if (i.getBooleanExtra("settings", false) && !in_settings) show_settings() }
     // counted, because a second copy of this page starts before the first one stops
     override fun onStart() { super.onStart(); Hub.app_open.value = ++open > 0; if (Cfg.helper) Brain.warm() }
     override fun onStop() { Hub.app_open.value = --open > 0; super.onStop() }
@@ -140,9 +143,11 @@ class MainActivity : Activity() {
         val mute = Ui.button(this, "mute", false) { Hub.muted.value = !Hub.muted.value }
         val foot = Ui.row(this, talk.at(0, weight = 1f), mute.at(WRAP_CONTENT, MATCH_PARENT, start = 8), stop.at(WRAP_CONTENT, MATCH_PARENT, start = 8)).apply { setPadding(dp(context, 20), dp(context, 4), dp(context, 20), dp(context, 16)) }
 
-        ui.launch { combine(Hub.call, Hub.task, Hub.muted) { c, t, m -> Triple(c, t, m) }.collect { (c, t, m) ->
+        ui.launch { combine(Hub.call, Hub.task, Hub.muted, Later.shown) { c, t, m, _ -> Triple(c, t, m) }.collect { (c, t, m) ->
+            val w = Later.shown.value
             state.text = when {
                 t.isNotEmpty() -> "doing: $t"
+                w.isNotEmpty() -> "waiting for: $w"
                 c == Call.JOINING -> "joining the call"
                 c == Call.SPEAKING -> "talking"
                 c == Call.THINKING -> "thinking"
@@ -153,7 +158,7 @@ class MainActivity : Activity() {
             talk.contentDescription = word.text
             hint.text = if (c == Call.OFF) "live call, works over every app" else if (Voice.using == "phonic") "phonic is on the line" else "gemini is on the line"
             mute.visibility = if (c == Call.OFF) View.GONE else View.VISIBLE; mute.text = if (m) "unmute" else "mute"
-            stop.visibility = if (t.isEmpty()) View.GONE else View.VISIBLE
+            stop.visibility = if (t.isEmpty() && w.isEmpty()) View.GONE else View.VISIBLE
             mark.invalidate()
         } }
         ui.launch { Hub.chat_version.collect {
@@ -191,12 +196,24 @@ class MainActivity : Activity() {
             val c = p.context
             val v = old ?: when (getItemViewType(i)) {
                 0 -> FrameLayout(c).apply { setPadding(dp(c, 48), dp(c, 14), 0, dp(c, 4)); addView(Ui.text(c, "", 16, Ui.INK).apply { background = Ui.cut(c, Ui.PAPER); setPadding(dp(c, 14), dp(c, 10), dp(c, 14), dp(c, 10)) }, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.END)) }
-                1 -> FrameLayout(c).apply { setPadding(0, dp(c, 10), dp(c, 24), dp(c, 6)); addView(Ui.text(c, "", 16).apply { setTextIsSelectable(true) }) }
+                1 -> FrameLayout(c).apply { setPadding(0, dp(c, 10), dp(c, 24), dp(c, 6)); addView(Ui.text(c, "", 16)) }
                 else -> FrameLayout(c).apply { setPadding(0, dp(c, 3), dp(c, 24), dp(c, 3)); addView(Ui.text(c, "", 13, Ui.QUIET)) }
             }
-            ((v as FrameLayout).getChildAt(0) as TextView).text = if (getItemViewType(i) == 2) "/  " + lines[i].text else lines[i].text
+            val words = lines[i].text
+            ((v as FrameLayout).getChildAt(0) as TextView).apply {
+                text = if (getItemViewType(i) == 2) "/  $words" else words
+                setOnLongClickListener { copy(words); performHapticFeedback(HapticFeedbackConstants.CONFIRM); true }
+                accessibilityDelegate = COPY
+            }
             return v
         }
+    }
+
+    /** Android 13 and up shows what was copied by itself, so there is nothing more to say. */
+    private fun copy(t: String) = getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("hand", t))
+
+    private val COPY = object : View.AccessibilityDelegate() {
+        override fun onInitializeAccessibilityNodeInfo(v: View, n: AccessibilityNodeInfo) { super.onInitializeAccessibilityNodeInfo(v, n); n.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "copy")) }
     }
 
     // ---- first run ----
@@ -298,7 +315,7 @@ class MainActivity : Activity() {
                 val on = Cfg.voice == id; val ink = if (on) Ui.INK else Ui.PAPER
                 pair.addView(Ui.column(c, Ui.text(c, name, 18, ink, true), Ui.text(c, why, 13, if (on) Ui.INK else Ui.QUIET).at(top = 4)).apply {
                     background = if (on) Ui.cut(c, Ui.PAPER) else Ui.cut(c, Ui.RAISED, Ui.EDGE); setPadding(dp(c, 14), dp(c, 14), dp(c, 14), dp(c, 14)); isSelected = on
-                    pressable { Voice.end(); Cfg.voice = id; choose() }
+                    pressable { if (Cfg.voice != id) { Cfg.voice = id; Voice.swap() }; choose() }
                 }.at(0, MATCH_PARENT, 1f, start = if (id == "gemini") 8 else 0))
             }
         }
@@ -337,7 +354,14 @@ class MainActivity : Activity() {
         field("your name", Cfg.owner) { Cfg.owner = it }
         field("things it should always know", Cfg.facts, lines = 8) { Cfg.facts = it }
 
+        val kept = Memory.count()
+        col.addView(Ui.text(c, if (kept == 0) "it saves what matters by itself. ask it what it remembers, or tell it to forget something." else "$kept memories. ask it what it remembers, or tell it to forget something.", 14, Ui.QUIET).at(top = 12))
+        var certain = false
+        if (kept > 0) col.addView(Ui.button(c, "forget everything", false) { }.apply { pressable { if (!certain) { certain = true; text = "tap again to forget it all" } else { Memory.clear(); text = "forgotten"; certain = false } } }.at(top = 12))
+
         title("chat")
+        col.addView(Ui.text(c, "hold any message to copy it", 14, Ui.QUIET).at(top = 4))
+        col.addView(Ui.button(c, "copy the whole chat", false) { copy(Hub.lines().joinToString("\n\n") { (when (it.who) { 'e' -> "me: "; 'h' -> "hand: "; else -> "/ " }) + it.text }) }.at(top = 12))
         var sure = false
         col.addView(Ui.button(c, "clear chat", false) { }.apply { pressable { if (!sure) { sure = true; text = "tap again to clear it" } else { Hub.clear(); Worker.forget(); text = "cleared"; sure = false } } }.at(top = 12))
 

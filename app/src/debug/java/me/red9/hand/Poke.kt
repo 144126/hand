@@ -12,6 +12,8 @@ class Poke : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         i.getStringExtra("say")?.let { Hub.typed(it) }
         i.getStringExtra("speech")?.let { Voice.fake = java.io.File(Hub.dir, it).takeIf { f -> f.exists() }?.inputStream() ?: java.io.ByteArrayInputStream(ByteArray(0)); Log.i("hand", "voice: speech $it") }
+        i.getStringExtra("note")?.let { it.split('|').forEach { n -> Memory.save(n) } }
+        i.getStringExtra("ask")?.let { q -> Hub.scope.launch(Dispatchers.Default) { val a = System.nanoTime(); val l = Memory.ask(q); Log.i("hand", "memory: ${(System.nanoTime() - a) / 1_000_000} ms of ${Memory.count()}\n" + l.joinToString("\n")) } }
         when (i.getStringExtra("do")) {
             "join" -> Voice.join()
             "hang" -> Voice.hang_up()
