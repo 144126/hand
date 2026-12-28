@@ -47,7 +47,7 @@ So a model only has to say `tap(3)`. Every tool answers with what happened, the 
 | `Tools.kt` | the one list of tools, in the shape each API wants |
 | `Past.kt` | the whole talk, word for word, given to each new line |
 | `Later.kt` | watches for slow things and wakes the job up again |
-| `Memory.kt`, `Leaf.kt` | long memory in SQLite, and the 17 MB model that finds notes by meaning |
+| `Memory.kt`, `Near.kt`, `Leaf.kt` | long memory: the notes in SQLite, what they mean in a flat file of 804 bytes a note, and the 17 MB model that works the meaning out |
 | `Voice.kt` | the call and the job: microphone, speaker, Phonic and Gemini, one step after another |
 | `Worker.kt` | the second model, only when it is switched on |
 | `Orb.kt` | everything that floats |

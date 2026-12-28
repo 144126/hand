@@ -52,6 +52,8 @@ class PlainTest {
             l.embed(t, false).let { v -> assertEquals(t, want, v.indices.sumOf { (v[it] * q[it]).toDouble() }.toFloat(), 0.01f) }
     }
 
+    @Test fun words_that_say_something() = assertEquals(setOf("sister", "zoë", "café", "5", "000", "東京", "½"), Match.words("What is my sister, Zoë, at the CAFÉ: ₦5,000 → 東京 ½?"))
+
     @Test fun links_are_not_apps() {
         for (l in listOf("https://bbc.com/news", "bbc.com", "docs.google.com/x", "tel:123", "market://details?id=a")) assertTrue(l, Match.is_link(l))
         for (l in listOf("whatsapp", "google maps", "wifi settings", "x")) assertFalse(l, Match.is_link(l))

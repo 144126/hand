@@ -143,7 +143,7 @@ class Leaf(weights: InputStream, vocab: InputStream) {
         private val SPLIT = Regex("$P|(?:(?!$P)\\S)+")
 
         /** Kept this plain on purpose: Android turns exactly this loop into the chip's own 8 bit instruction. */
-        private fun dot(a: ByteArray, b: ByteArray): Int { var s = 0; for (i in 0 until a.size) s += a[i] * b[i]; return s }
+        fun dot(a: ByteArray, b: ByteArray): Int { var s = 0; for (i in 0 until a.size) s += a[i] * b[i]; return s }
 
         // x·Φ(x), from a table: the exact one is slow
         private val G = FloatArray(4097).also { for (i in it.indices) { val x = (i - 2048) / 256.0; it[i] = (x * phi(x)).toFloat() } }

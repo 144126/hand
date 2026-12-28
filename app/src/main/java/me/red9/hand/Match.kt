@@ -125,7 +125,8 @@ object Match {
     fun go_on(t: String) = Regex("(?:\\W*(?:ok|okay|yes|yeah|please|now|so|and|then|just|it|go on|go ahead|go|continue|carry on|keep going|proceed|resume|finish|do it|next))+\\W*", RegexOption.IGNORE_CASE).matches(t)
 
     private val SMALL = "a about an and are as at be by can did do does for from get had has have how i in is it its me my name of on or our should that the their there these this to use using was we were what when where which who why will with would you your they them their".split(' ').toSet()
-    fun words(t: String) = Regex("[\\p{L}\\p{N}]+").findAll(t.lowercase()).map { it.value }.filter { it !in SMALL }.toSet()
+    private val WORD = Regex("[\\p{L}\\p{N}]+") // made once: on Android making it takes longer than using it
+    fun words(t: String) = WORD.findAll(t.lowercase()).map { it.value }.filter { it !in SMALL }.toSet()
 
     /** Models write numbers as 5, "5", "[5]" or 5.0. All mean 5. */
     fun number(v: Any?): Int? = when (v) { is Number -> v.toInt(); null -> null; else -> Regex("-?\\d+").find(v.toString())?.value?.toInt() }
