@@ -136,7 +136,7 @@ class MainActivity : Activity() {
         val word = Ui.text(this, "talk", 20, Ui.INK, true)
         val hint = Ui.text(this, "", 13, Ui.INK)
         val talk = Ui.row(this, mark.at(dp(this, 44), dp(this, 44)), Ui.column(this, word, hint.at(top = 3)).at(0, weight = 1f, start = 14)).apply {
-            background = Ui.cut(context, Ui.PAPER, size = 18); setPadding(dp(context, 14), dp(context, 12), dp(context, 16), dp(context, 12)); contentDescription = "talk"
+            background = Ui.round(context, Ui.PAPER, Ui.PILL); setPadding(dp(context, 14), dp(context, 12), dp(context, 16), dp(context, 12)); contentDescription = "talk"
             pressable { performHapticFeedback(HapticFeedbackConstants.CONFIRM); if (hasPerm(RECORD_AUDIO)) Voice.toggle() else requestPermissions(arrayOf(RECORD_AUDIO), 1) }
         }
         val stop = Ui.button(this, "stop job", false) { Hub.stop() }
@@ -155,6 +155,8 @@ class MainActivity : Activity() {
                 else -> resting()
             }
             word.text = if (c == Call.OFF) "talk" else "end call"
+            val ink = if (c == Call.OFF) Ui.INK else Ui.PAPER; word.setTextColor(ink); hint.setTextColor(ink)
+            talk.background = Ui.round(this@MainActivity, if (c == Call.OFF) Ui.PAPER else Ui.RED, Ui.PILL)
             talk.contentDescription = word.text
             hint.text = if (c == Call.OFF) "live call, works over every app" else if (Voice.using == "phonic") "phonic is on the line" else "gemini is on the line"
             mute.visibility = if (c == Call.OFF) View.GONE else View.VISIBLE; mute.text = if (m) "unmute" else "mute"
@@ -171,7 +173,7 @@ class MainActivity : Activity() {
             asking.removeAllViews()
             if (a != null) asking.addView(Ui.column(this@MainActivity, Ui.text(this@MainActivity, a.text, 16, bold = true),
                 if (a.yes_no) Ui.row(this@MainActivity, Ui.button(this@MainActivity, "no", false) { Hub.typed("no") }.at(0, weight = 1f), Ui.button(this@MainActivity, "yes") { Hub.typed("yes") }.at(0, weight = 1f, start = 8)).at(top = 12)
-                else Ui.text(this@MainActivity, "type your answer below", 14, Ui.QUIET).at(top = 6)).apply { background = Ui.cut(context, Ui.INK, Ui.PAPER, 12); val p = dp(context, 16); setPadding(p, p, p, p) }.at())
+                else Ui.text(this@MainActivity, "type your answer below", 14, Ui.QUIET).at(top = 6)).apply { background = Ui.round(context, Ui.RAISED, Ui.PANEL); val p = dp(context, 16); setPadding(p, p, p, p) }.at())
         } }
         return Ui.column(this, head.at(), steps.at(), middle.at(h = 0, weight = 1f), asking.at(), files.at(start = 20, end = 20), type.at(), foot.at())
     }
@@ -179,7 +181,7 @@ class MainActivity : Activity() {
     private fun examples() = Ui.column(this, Ui.text(this, "try one", 14, Ui.QUIET).at(bottom = 8)).apply {
         setPadding(dp(context, 20), dp(context, 12), dp(context, 20), 0)
         for (t in listOf("turn the torch on", "read me my latest notifications", "open settings and tell me how much storage is left", "find the last pdf i downloaded and sum it up"))
-            addView(Ui.text(context, t, 16).apply { background = Ui.cut(context, Ui.RAISED, Ui.EDGE); minHeight = dp(context, 52); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(context, 16), dp(context, 12), dp(context, 16), dp(context, 12)); pressable { Hub.typed(t) } }.at(top = 8))
+            addView(Ui.text(context, t, 16).apply { background = Ui.round(context, Ui.LIFT, Ui.PILL); minHeight = dp(context, 52); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(context, 20), dp(context, 12), dp(context, 20), dp(context, 12)); pressable { Hub.typed(t) } }.at(top = 8))
     }
 
     private inner class Chat : BaseAdapter() {
@@ -195,7 +197,7 @@ class MainActivity : Activity() {
         override fun getView(i: Int, old: View?, p: ViewGroup): View {
             val c = p.context
             val v = old ?: when (getItemViewType(i)) {
-                0 -> FrameLayout(c).apply { setPadding(dp(c, 48), dp(c, 14), 0, dp(c, 4)); addView(Ui.text(c, "", 16, Ui.INK).apply { background = Ui.cut(c, Ui.PAPER); setPadding(dp(c, 14), dp(c, 10), dp(c, 14), dp(c, 10)) }, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.END)) }
+                0 -> FrameLayout(c).apply { setPadding(dp(c, 48), dp(c, 14), 0, dp(c, 4)); addView(Ui.text(c, "", 16, Ui.INK).apply { background = Ui.round(c, Ui.PAPER); setPadding(dp(c, 14), dp(c, 10), dp(c, 14), dp(c, 10)) }, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.END)) }
                 1 -> FrameLayout(c).apply { setPadding(0, dp(c, 10), dp(c, 24), dp(c, 6)); addView(Ui.text(c, "", 16)) }
                 else -> FrameLayout(c).apply { setPadding(0, dp(c, 3), dp(c, 24), dp(c, 3)); addView(Ui.text(c, "", 13, Ui.QUIET)) }
             }
@@ -246,12 +248,12 @@ class MainActivity : Activity() {
             val p = dp(this, 12)
             steps.addView(Ui.row(this, Ui.column(this, Ui.text(this, next.name, 16, bold = true), Ui.text(this, next.why, 14, Ui.QUIET).at(top = 3)).at(0, weight = 1f, end = 8),
                 Ui.button(this, "turn on", tap = next.go).at(WRAP_CONTENT), Ui.icon(this, R.drawable.ic_shut, "skip the rest") { Cfg.p.edit().putBoolean("skip_setup", true).apply(); setup() })
-                .apply { background = Ui.cut(context, Ui.RAISED, Ui.EDGE, 14); setPadding(dp(context, 16), p, dp(context, 4), p) }.at(top = 12))
+                .apply { background = Ui.round(context, Ui.RAISED, Ui.PANEL); setPadding(dp(context, 16), p, dp(context, 4), p) }.at(top = 12))
             return
         }
         steps.addView(Ui.text(this, "set up: ${all.count { it.done }} of ${all.size} done", 14, Ui.QUIET).at(top = 12, bottom = 8))
         steps.addView(Ui.column(this, Ui.text(this, next.name, 20, bold = true), Ui.text(this, next.why, 16, Ui.QUIET).apply { tag = "why" }.at(top = 6), Ui.button(this, next.button, tap = next.go).at(top = 16)).apply {
-            background = Ui.cut(context, Ui.RAISED, Ui.EDGE, 14); val p = dp(context, 16); setPadding(p, p, p, p)
+            background = Ui.round(context, Ui.RAISED, Ui.PANEL); val p = dp(context, 16); setPadding(p, p, p, p)
             if (next.button == "paste") addView(Ui.button(context, "type them in", false) { show_settings() }.at(top = 8))
             else if (HandService.it == null) addView(Ui.button(context, "help, the switch is grey", false) { help() }.at(top = 8))
         }.at())
@@ -275,7 +277,7 @@ class MainActivity : Activity() {
             Ui.text(this, "android blocks this switch for apps not from the play store. to allow it:", 16),
             Ui.text(this, "1.  tap the grey switch once and close the warning\n2.  tap \"open app info\" below\n3.  tap the three dots at the top right\n4.  tap \"allow restricted settings\"\n5.  come back and turn hand on", 16).at(top = 12),
             Ui.button(this, "open app info") { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }.at(top = 16),
-            Ui.button(this, "back", false) { setup() }.at(top = 8)).apply { background = Ui.cut(context, Ui.RAISED, Ui.EDGE, 14); val p = dp(context, 16); setPadding(p, p, p, p) }.at())
+            Ui.button(this, "back", false) { setup() }.at(top = 8)).apply { background = Ui.round(context, Ui.RAISED, Ui.PANEL); val p = dp(context, 16); setPadding(p, p, p, p) }.at())
     }
 
     private fun ask_for(vararg p: String) {
@@ -314,7 +316,7 @@ class MainActivity : Activity() {
             for ((id, name, why) in listOf(Triple("phonic", "phonic", "best at tools, uses credits"), Triple("gemini", "gemini", "free, sees pictures"))) {
                 val on = Cfg.voice == id; val ink = if (on) Ui.INK else Ui.PAPER
                 pair.addView(Ui.column(c, Ui.text(c, name, 18, ink, true), Ui.text(c, why, 13, if (on) Ui.INK else Ui.QUIET).at(top = 4)).apply {
-                    background = if (on) Ui.cut(c, Ui.PAPER) else Ui.cut(c, Ui.RAISED, Ui.EDGE); setPadding(dp(c, 14), dp(c, 14), dp(c, 14), dp(c, 14)); isSelected = on
+                    background = Ui.round(c, if (on) Ui.PAPER else Ui.LIFT, Ui.PANEL); setPadding(dp(c, 14), dp(c, 14), dp(c, 14), dp(c, 14)); isSelected = on
                     pressable { if (Cfg.voice != id) { Cfg.voice = id; Voice.swap() }; choose() }
                 }.at(0, MATCH_PARENT, 1f, start = if (id == "gemini") 8 else 0))
             }
@@ -357,13 +359,13 @@ class MainActivity : Activity() {
         val kept = Memory.count()
         col.addView(Ui.text(c, if (kept == 0) "it saves what matters by itself. ask it what it remembers, or tell it to forget something." else "$kept memories. ask it what it remembers, or tell it to forget something.", 14, Ui.QUIET).at(top = 12))
         var certain = false
-        if (kept > 0) col.addView(Ui.button(c, "forget everything", false) { }.apply { pressable { if (!certain) { certain = true; text = "tap again to forget it all" } else { Memory.clear(); text = "forgotten"; certain = false } } }.at(top = 12))
+        if (kept > 0) col.addView(Ui.button(c, "forget everything", false) { }.apply { pressable { if (!certain) { certain = true; text = "tap again to forget it all"; background = Ui.round(c, Ui.RED, Ui.PILL) } else { Memory.clear(); text = "forgotten"; certain = false; background = Ui.round(c, Ui.LIFT, Ui.PILL) } } }.at(top = 12))
 
         title("chat")
         col.addView(Ui.text(c, "hold any message to copy it", 14, Ui.QUIET).at(top = 4))
         col.addView(Ui.button(c, "copy the whole chat", false) { copy(Hub.lines().joinToString("\n\n") { (when (it.who) { 'e' -> "me: "; 'h' -> "hand: "; else -> "/ " }) + it.text }) }.at(top = 12))
         var sure = false
-        col.addView(Ui.button(c, "clear chat", false) { }.apply { pressable { if (!sure) { sure = true; text = "tap again to clear it" } else { Hub.clear(); Worker.forget(); text = "cleared"; sure = false } } }.at(top = 12))
+        col.addView(Ui.button(c, "clear chat", false) { }.apply { pressable { if (!sure) { sure = true; text = "tap again to clear it"; background = Ui.round(c, Ui.RED, Ui.PILL) } else { Hub.clear(); Worker.forget(); text = "cleared"; sure = false; background = Ui.round(c, Ui.LIFT, Ui.PILL) } } }.at(top = 12))
 
         val head = Ui.row(c, Ui.icon(c, R.drawable.ic_back, "back") { show_home() }, Ui.text(c, "settings", 24, bold = true).at(0, weight = 1f, start = 4), Ui.text(c, "saves by itself", 13, Ui.QUIET).at(WRAP_CONTENT, end = 20)).apply { setPadding(dp(c, 8), dp(c, 8), 0, dp(c, 4)) }
         swap(Ui.column(c, head.at(), ScrollView(c).apply { addView(col); isVerticalScrollBarEnabled = false }.at(h = 0, weight = 1f)))

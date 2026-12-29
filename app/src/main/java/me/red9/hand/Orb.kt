@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.InsetDrawable
 import android.os.SystemClock
 import android.text.TextUtils
 import android.view.Gravity
@@ -136,15 +137,15 @@ class Orb(private val s: HandService) {
         if (Cfg.helper) Brain.warm()
         val calling = Hub.call.value != Call.OFF
         val busy = Hub.task.value.isNotEmpty()
-        fun cell(res: Int, label: String, strong: Boolean = false, tap: () -> Unit) = LinearLayout(s).apply {
+        fun cell(res: Int, label: String, strong: Boolean = false, red: Boolean = false, tap: () -> Unit) = LinearLayout(s).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; contentDescription = label
-            background = Ui.cut(s, if (strong) Ui.PAPER else Ui.LIFT, size = 8)
-            val ink = if (strong) Ui.INK else Ui.PAPER
+            background = Ui.round(s, if (red) Ui.RED else if (strong) Ui.PAPER else Ui.LIFT)
+            val ink = if (strong && !red) Ui.INK else Ui.PAPER
             addView(ImageView(s).apply { setImageResource(res); imageTintList = ColorStateList.valueOf(ink) }, dp(s, 24), dp(s, 24))
             addView(Ui.text(s, label, 12, ink).at(LayoutParams.WRAP_CONTENT, top = 4))
             pressable(tap)
         }
-        val talk = if (calling) cell(R.drawable.ic_end, "end", true) { close_menu(); Voice.hang_up() } else cell(R.drawable.ic_talk, "talk", true) { close_menu(); Voice.join() }
+        val talk = if (calling) cell(R.drawable.ic_end, "end", red = true) { close_menu(); Voice.hang_up() } else cell(R.drawable.ic_talk, "talk", true) { close_menu(); Voice.join() }
         val mute = cell(R.drawable.ic_mute, if (Hub.muted.value) "unmute" else "mute") { Hub.muted.value = !Hub.muted.value; mark.invalidate(); close_menu() }.apply { if (!calling) { alpha = 0.45f; isEnabled = false } }
         val keys = cell(R.drawable.ic_keys, "type") { close_menu(); open_bar() }
         val pic = cell(R.drawable.ic_pic, "attach") { close_menu(); pick() }
@@ -152,8 +153,8 @@ class Orb(private val s: HandService) {
         val last = if (busy) cell(R.drawable.ic_stop, "stop job", true) { close_menu(); Hub.stop() } else cell(R.drawable.ic_app, "open app") { close_menu(); s.startActivity(Intent(s, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         val w = dp(s, 72); val h = dp(s, 64); val g = 4
         fun line(vararg v: View) = Ui.row(s, *v.mapIndexed { i, x -> x.at(w, h, start = if (i == 0) 0 else g) }.toTypedArray())
-        val pad = dp(s, 6)
-        val box = Ui.column(s, line(talk, mute, keys), line(pic, words, last).at(LayoutParams.WRAP_CONTENT, top = g)).apply { background = Ui.cut(s, Ui.INK, Ui.EDGE, 12); setPadding(pad, pad, pad, pad) }
+        val pad = dp(s, Ui.PANEL - Ui.FIELD)
+        val box = Ui.column(s, line(talk, mute, keys), line(pic, words, last).at(LayoutParams.WRAP_CONTENT, top = g)).apply { background = Ui.round(s, Ui.INK, Ui.PANEL, Ui.EDGE); setPadding(pad, pad, pad, pad) }
         val bw = w * 3 + dp(s, g) * 2 + pad * 2; val bh = h * 2 + dp(s, g) + pad * 2
         val d = s.display_box()
         val p = window(bw, bh).apply {
@@ -182,7 +183,8 @@ class Orb(private val s: HandService) {
         val line = Ui.row(s, Ui.icon(s, R.drawable.ic_pic, "attach a picture or file") { close_bar(); pick() }, f.at(0, weight = 1f, start = 4, end = 4), Ui.icon(s, R.drawable.ic_send, "send") { go() })
         val box = Ui.column(s).apply {
             if (files.isNotEmpty()) addView(Ui.text(s, "with " + files.joinToString { it.name }, 13, Ui.QUIET).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }.at(start = 12, top = 4, bottom = 6))
-            addView(line); background = Ui.cut(s, Ui.INK, Ui.EDGE, 12); val p = dp(s, 6); setPadding(p, p, p, p)
+            addView(line); val g = dp(s, 8); val p = dp(s, Ui.PANEL - Ui.FIELD)
+            background = InsetDrawable(Ui.round(s, Ui.INK, Ui.PANEL, Ui.EDGE), g, 0, g, g); setPadding(g + p, p, g + p, g + p)
         }
         val p = window(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             gravity = Gravity.BOTTOM
@@ -202,7 +204,7 @@ class Orb(private val s: HandService) {
     private fun caption(t: String) {
         if (t.isBlank() || !Cfg.captions || Hub.app_open.value) return
         val sv = strip ?: ScrollView(s).apply {
-            isVerticalScrollBarEnabled = false; background = Ui.cut(s, Ui.INK, Ui.EDGE, 8)
+            isVerticalScrollBarEnabled = false; background = Ui.round(s, Ui.INK, Ui.FIELD, Ui.EDGE)
             setPadding(dp(s, 12), dp(s, 8), dp(s, 12), dp(s, 8))
             addView(strip_text)
             var y0 = 0f
@@ -250,7 +252,7 @@ class Orb(private val s: HandService) {
         fun say(t: String) { if (SystemClock.uptimeMillis() - born < 500) return; drop(card); card = null; Hub.typed(t) } // a tap meant for the app under it must not count as an answer
         val go = if (a.yes_no) Ui.row(s, Ui.button(s, "no", false) { say("no") }.at(0, weight = 1f), Ui.button(s, "yes") { say("yes") }.at(0, weight = 1f, start = 8))
         else Ui.row(s, Ui.button(s, "stop job", false) { Hub.stop() }.at(0, weight = 1f), Ui.button(s, "answer") { open_bar() }.at(0, weight = 1f, start = 8))
-        val box = Ui.column(s, Ui.text(s, a.text, 18, bold = true).apply { maxLines = 8 }, go.at(top = 16)).apply { background = Ui.cut(s, Ui.INK, Ui.PAPER, 14); val p = dp(s, 18); setPadding(p, p, p, p) }
+        val box = Ui.column(s, Ui.text(s, a.text, 18, bold = true).apply { maxLines = 8 }, go.at(top = 16)).apply { background = Ui.round(s, Ui.INK, Ui.PANEL, Ui.EDGE); val p = dp(s, 18); setPadding(p, p, p, p) }
         card = box
         put(box, window(s.display_box().width() - dp(s, 24), LayoutParams.WRAP_CONTENT).apply { gravity = (if (bar == null) Gravity.BOTTOM else Gravity.TOP) or Gravity.CENTER_HORIZONTAL; y = dp(s, 12); // never on top of what he is typing
             setFitInsetsTypes(WindowInsets.Type.systemBars()) })
