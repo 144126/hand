@@ -3,6 +3,7 @@ package me.red9.hand
 import android.graphics.PointF
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
@@ -25,7 +26,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
     /** The screen the model was looking at when it chose its actions. */
     private var shown: Screen = Screen("", "", emptyList(), 0, false)
     private var paid_ok_at = 0L
-    private val denied = HashSet<String>()
+    private val denied = HashMap<String, Long>()
     private var asked = "" // the button waiting for his yes, when the live voice does the asking
     private var asked_at = 0L
     private var find_up = "" // a long search that ran out of time on its way back up
@@ -67,21 +68,28 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
 
     /** For the brain that works the screen. */
     val hands_on: List<Tool> = listOf(
-        Tool("tap", "Tap a numbered line on the screen. hold=true presses for a moment, to open extra options.", listOf(P("n", "integer", "The number in [ ]."), P("hold", "boolean", "Long press.", need = false))) { a ->
+        Tool("tap", "Tap a line on the screen. hold=true presses for a moment, to open extra options.", listOf(
+            P("n", "string", "The number in [ ]. Or the words on it, for something on a screen that is not open yet: it waits for them and scrolls to them."), P("hold", "boolean", "Long press.", need = false),
+            P("to", "string", "Only for a switch or tick box: on or off. It is left alone if it is that already.", need = false),
+            P("what", "string", "Only for a line that has no name: what it is, in English.", need = false))) { a ->
             act(a, "n") { it ->
                 val hold = Match.truth(a.opt("hold"))
-                refuse(it.kind, it.label)?.let { no -> return@act no }
+                val what = if (it.label.isEmpty()) a.optString("what").trim().ifEmpty { return@act screen("[${it.n}] has no name, so say what it is too, like tap(\"${it.n}\", what=\"menu button\"). If you do not know, look().", false) } else ""
+                val on = if (hold || it.kind == "option") null else ticked(it.node); val to = a.optString("to").lowercase().trim()
+                if (to in listOf("on", "off")) { if (on == (to == "on")) return@act screen("${name(it)} is $to already.") }
+                else if (on != null && Match.line(a.opt("n")) == null) return@act screen("Not done yet: ${name(it)} is a switch, and it is ${if (on) "ON" else "OFF"} now. Say which way, like tap(\"${it.label.take(30)}\", to=\"${if (on) "off" else "on"}\").", false)
+                (if (what.isEmpty()) refuse(it.kind, it.label) else refuse("button", what, seen = true))?.let { no -> return@act no }
                 val t = SystemClock.uptimeMillis()
                 val before = h.seen.sig
                 if (hold) h.hold(it) else h.tap(it)
-                if (h.settle(t).sig == before) h.late_change(before, if (it.kind == "link") 3000 else 700)
+                if (h.settle(t, before).sig == before) h.late_change(before, if (it.kind == "link") 3000 else 700)
                 step((if (hold) "held " else "tapped ") + name(it))
                 screen((if (hold) "Held " else "Tapped ") + name(it) + "." + if (h.seen.sig == before) " The screen looks the same as before." else "")
             }
         },
         Tool(
             "type", "Put text in a field. It replaces what is there unless add=true. enter=true then presses the search/send/go key. On a slider, text is 0 to 100.",
-            listOf(P("n", "integer", "The field's number. Leave out to use the field with the cursor.", need = false), P("text", "string", "Exactly what to write."), P("enter", "boolean", "Press enter after.", need = false), P("add", "boolean", "Keep the old text and add to it.", need = false)),
+            listOf(P("n", "string", "The field's number, or the words on it. Leave out to use the field with the cursor.", need = false), P("text", "string", "Exactly what to write."), P("enter", "boolean", "Press enter after.", need = false), P("add", "boolean", "Keep the old text and add to it.", need = false)),
         ) { a ->
             val text = a.optString("text")
             val go: suspend (Item?) -> Out = { it ->
@@ -93,7 +101,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
                 if (bad == null) step("typed “${text.take(60)}”")
                 screen(bad ?: ("Typed it" + if (enter) " and pressed enter." else "."), bad == null)
             }
-            if (Match.number(a.opt("n")) == null) touch { go(null) } else act(a, "n", go)
+            if (a.optString("n").isBlank()) touch { go(null) } else act(a, "n", go)
         },
         Tool("scroll", "Scroll to see more.", listOf(P("direction", "string", "Which way to look.", options = listOf("down", "up", "left", "right")), P("n", "integer", "A line inside the list to scroll, if there are several lists.", need = false))) { a ->
             touch {
@@ -109,16 +117,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
                 val q = a.optString("text").trim().lowercase()
                 if (q.isEmpty()) return@touch screen("text is missing. Example: find(\"Privacy\").", false)
                 step("looking for “$q”")
-                fun hit() = h.seen.items.filter { q in it.label.lowercase() }.let { l -> l.firstOrNull { it.label.lowercase().startsWith(q) } ?: l.firstOrNull() }
-                h.look()
-                if (hit() == null) h.jump(q)
-                val stop = SystemClock.uptimeMillis() + if (live) 20_000 else 40_000
-                fun time() = SystemClock.uptimeMillis() < stop
-                if (find_up != q) while (hit() == null && time() && h.scroll("down", null)) Unit
-                if (hit() == null && time()) { find_up = q; while (hit() == null && time() && h.scroll("up", null)) Unit } // the list may have opened in the middle
-                val it = hit()
-                val more = it == null && !time()
-                if (!more) find_up = ""
+                val (it, more) = seek(q, if (live) 20_000 else 40_000)
                 screen(when { it != null -> "Found it: [${it.n}] ${name(it)}."; more -> "This list is very long and “$q” has not shown up yet. Call find(\"$q\") again to carry on from here."; else -> "“$q” is nowhere in this list. Try other words, a search box, or another page." }, it != null || more)
             }
         },
@@ -146,24 +145,39 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
         },
         Tool(
             "gesture", "A finger movement for things that have no number, and for dragging, swiping and zooming. from and to are each an item number (\"5\") or a point (\"500,300\"). Points go from 0,0 at the top left to 1000,1000 at the bottom right.",
-            listOf(P("kind", "string", "The movement.", options = listOf("tap", "double_tap", "hold", "swipe", "drag", "zoom_in", "zoom_out")), P("from", "string", "Where to start."), P("to", "string", "Where to end. Only for swipe and drag.", need = false)),
+            listOf(P("kind", "string", "The movement.", options = listOf("tap", "double_tap", "hold", "swipe", "drag", "zoom_in", "zoom_out")), P("from", "string", "Where to start."), P("to", "string", "Where to end. Only for swipe and drag.", need = false),
+                P("what", "string", "What is at that point, in English: the words on it, or what you see, like \"pay button\". Always give it with a point, except for a plain swipe or zoom.", need = false)),
         ) { a ->
             touch {
                 val kind = a.optString("kind").lowercase().replace(' ', '_')
                 val p = spot(a.opt("from")) ?: return@touch screen("from must be an item number like \"5\" or a point like \"500,300\".", false)
                 val q = spot(a.opt("to"))
                 if (kind in listOf("swipe", "drag") && q == null) return@touch screen("$kind also needs to. Example: gesture(\"$kind\", \"500,800\", \"500,200\").", false)
-                h.seen.items.filter { it.box.contains(p.x.toInt(), p.y.toInt()) }.minByOrNull { it.box.width() * it.box.height() }?.let { refuse(it.kind, it.label)?.let { no -> return@touch no } }
+                // where the list says nothing, only the one who saw the picture knows if this button pays or deletes
+                var blind = false // the list knows nothing about that point
+                if (!kind.startsWith("zoom")) {
+                    val it = h.seen.items.filter { it.box.contains(p.x.toInt(), p.y.toInt()) }.minByOrNull { it.box.width() * it.box.height() }
+                    val what = a.optString("what").trim()
+                    blind = it == null || it.label.isEmpty() || it.kind in Match.STILL
+                    if (what.isEmpty() && kind != "swipe" && blind) return@touch screen("Not done yet. Say what is at that point too, like gesture(\"$kind\", \"500,300\", what=\"play button\").", false)
+                    if (it != null) refuse(it.kind, it.label)?.let { no -> return@touch no }
+                    if (what.isNotEmpty()) refuse("button", what, seen = true)?.let { no -> return@touch no }
+                }
                 val t = SystemClock.uptimeMillis()
-                val before = h.seen.sig
+                val before = h.seen.sig; val sight = s.sight
                 val ok = when (kind) {
                     "tap" -> h.finger(p.x, p.y); "double_tap" -> h.double_tap(p.x, p.y); "hold" -> h.hold(p.x, p.y)
                     "swipe" -> h.swipe(p, q!!); "drag" -> h.drag(p, q!!); "zoom_in" -> h.pinch(p, true); "zoom_out" -> h.pinch(p, false)
                     else -> return@touch screen("No gesture called \"$kind\". Use tap, double_tap, hold, swipe, drag, zoom_in or zoom_out.", false)
                 }
-                h.settle(t)
-                step(kind.replace('_', ' '))
-                screen(if (!ok) "Android cancelled the movement. Try again." else "Done: $kind." + if (h.seen.sig == before) " The list looks the same; if you expected a change, call look()." else "", ok)
+                h.settle(t, before)
+                step(kind.replace('_', ' ') + a.optString("what").trim().let { if (it.isEmpty()) "" else " on $it" })
+                if (!ok) return@touch screen("Android cancelled the movement. Try again.", false)
+                // a game or a drawing has no list: the next thing it would ask for is a new picture, so here it is
+                var pic = if (live && (blind || h.seen.named < 4)) s.picture(h.seen) else null
+                // a game does not tell when it has drawn. a picture from before that would look as if the tap had missed
+                while (pic != null && s.sight == sight && SystemClock.uptimeMillis() - t < 2000) { delay(60); pic = s.picture(h.seen) }
+                if (pic != null) Out((if (s.sight == sight) "Done: $kind, but the picture is the same as before. It may only be slow: call look() before you try again." else "Done: $kind. This is the screen now.") + "\n\n${now()}", listOf(pic)) else screen("Done: $kind." + if (h.seen.sig == before) " The list looks the same; if you expected a change, call look()." else "")
             }
         },
         Tool("wait", "Wait for something slow. " + (if (live) "If it takes long, the phone keeps watching by itself, you are free, and a [phone] line tells you when it happened. seconds=0 stops all waiting." else "Up to 10 minutes. Ends early when the words in until appear."),
@@ -253,7 +267,41 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
     val alone: List<Tool> = hands_on.filter { it.name !in listOf("ask", "done") } + voice.last()
 
     /** For Claude Code, which searches the web better by itself. */
-    val claude: List<Tool> = alone - web
+    val claude: List<Tool> = (alone - web).map {
+        val say = P("say", "string", "Only on the very last step of a job: the sentence to tell them. They hear it the moment the step works.", need = false)
+        when (it.name) {
+            "tap", "type" -> Tool(it.name, it.about, it.params + say, it.run)
+            "phone" -> Tool(it.name, it.about, it.params + P("then", "string", "With open: what to tap after that, by the words on it, one after the other. \"Hotspot > Use hotspot=on\" taps Hotspot, then turns that switch on. Always give it when you know or can guess the way.", need = false) + say) { a -> go_on(it.run(a), a.optString("then")) }
+            else -> it
+        }
+    }
+
+    /** The taps that were planned together with opening an app. Each waits for its screen, and the first that does not fit ends it. */
+    private suspend fun go_on(start: Out, then: String): Out {
+        var o = start; val said = ArrayList<String>()
+        for (t in then.split('>').map(String::trim).filter(String::isNotEmpty)) {
+            if (!o.ok) break
+            said += o.text.substringBefore("\n\n")
+            val to = t.substringAfterLast('=', "").trim().lowercase().takeIf { it == "on" || it == "off" }
+            o = hands_on.first { it.name == "tap" }.run(JSONObject().put("n", if (to == null) t else t.substringBeforeLast('=').trim()).apply { to?.let { put("to", it) } })
+        }
+        return if (said.isEmpty()) o else Out("${said.joinToString(" ")} ${o.text}", o.pics, o.ok, o.parked)
+    }
+
+    /** For what the phone does by itself, see [Match.at_once]. The words to tell them, or null when it did not work out. */
+    suspend fun at_once(action: String, v: String): String? {
+        fun day(p: String) = java.text.SimpleDateFormat(p, java.util.Locale.ENGLISH).format(java.util.Date())
+        return when (action) {
+            "time" -> "It's ${day("h:mm a")}."
+            "date" -> "It's ${day("EEEE, d MMMM")}."
+            "battery" -> ph.battery()
+            // they can see it come up, so nobody has to wait for it to be ready
+            "open" -> h.busy.withLock { if (!s.wake()) return null; val t = SystemClock.uptimeMillis(); if (ph.open(v) != null) return null; step("opened $v"); h.there(ph.target, h.seen.pkg, t); "Opened $v." }
+            in GLOBAL -> if (!s.performGlobalAction(GLOBAL[action]!!)) null else if (action == "screenshot") "Screenshot taken." else "Done."
+            else -> phone_do(action, v).takeIf { it.ok }?.text?.substringBefore("\n\n")?.takeUnless { t -> t.startsWith("Pressed") || t.startsWith("The clock app was asked") || t.startsWith("The torch is busy") || t.startsWith("This phone has no") }
+                ?.let { t -> if (action == "alarm") "Alarm set for $v." else t }
+        }
+    }
 
     suspend fun run(list: List<Tool>, name: String, args: JSONObject): Out {
         val real = ALIAS[name] ?: name
@@ -272,16 +320,47 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
     fun now() = "SCREEN NOW:\n${h.seen.text}"
     private fun screen(what: String, ok: Boolean = true) = Out("$what\n\n${now()}", ok = ok)
     private fun name(i: Item) = if (i.label.isEmpty()) "the ${i.kind}" else "“${i.label.take(60)}”"
-    private fun step(t: String) { Hub.add('s', t); Hub.caption.value = t }
+    /** Whether a switch or tick box is on. Null for anything else, and for a line with more than one. */
+    private fun ticked(n: AccessibilityNodeInfo?): Boolean? {
+        val all = ArrayList<Boolean>(); val left = ArrayDeque(listOfNotNull(n)); var seen = 0
+        while (left.isNotEmpty() && seen++ < 40) { val x = left.removeFirst(); if (x.isCheckable) all += x.isChecked else for (i in 0 until x.childCount) x.getChild(i)?.let(left::addLast) }
+        return all.singleOrNull()
+    }
+    private fun step(t: String) { let_go(true); Hub.add('s', t); Hub.caption.value = t; synchronized(way) { way += t } }
+    private val way = ArrayList<String>()
+    /** The steps since this was last asked, for the next time the same thing is wanted. */
+    fun way(): String = synchronized(way) { way.joinToString(", ").also { way.clear() } }
 
     /** One action at a time, on a screen that is on and unlocked. */
     private suspend fun touch(f: suspend () -> Out): Out = h.busy.withLock { if (s.wake()) f() else Out(LOCKED, ok = false) }
 
     private suspend fun act(a: JSONObject, key: String, f: suspend (Item) -> Out): Out = touch {
-        val n = Match.number(a.opt(key)) ?: return@touch screen("Give the number of a line, like 4.", false)
-        val it = h.find(shown, n) ?: return@touch if (n in 1..shown.items.size) { h.look(); screen("[$n] is no longer on the screen. Use the numbers below.", false) }
-        else { h.look(); screen("There is no [$n]. Use one of the numbers below.", false) }
-        f(it)
+        val n = Match.line(a.opt(key)); val q = a.optString(key).trim()
+        if (n == null && q.isEmpty()) return@touch screen("Give the number of a line, like 4, or the words on it.", false)
+        if (n != null) return@touch f(h.find(shown, n) ?: run { h.look(); return@touch screen(if (n in 1..shown.items.size) "[$n] is no longer on the screen. Use the numbers below." else "There is no [$n]. Use one of the numbers below.", false) })
+        val (it, _) = seek(q, 3500, one = true)
+        if (it != null) return@touch f(it)
+        val same = Match.named(q, h.seen.items.map { x -> x.label })
+        screen(if (same.size > 1) "Not done: “$q” could be ${same.take(8).joinToString { i -> "[${i + 1}]" }}. Give the number." else "Not done: “$q” is not on this screen. Choose from what is below.", false)
+    }
+
+    /**
+     * The line with these words, scrolling to it if need be. one: only when there is no doubt which line is meant.
+     * Second: true when time ran out before the end of the list.
+     */
+    private suspend fun seek(q: String, most: Long, one: Boolean = false): Pair<Item?, Boolean> {
+        fun hits(): List<Item> = Match.named(q, h.seen.items.map { it.label }).map { h.seen.items[it] }.let { l -> l.filter { it.kind !in Match.STILL }.ifEmpty { l } }
+        fun hit(): Item? { val l = hits(); return if (one) l.singleOrNull() else l.firstOrNull() }
+        h.look()
+        if (hits().isEmpty() && one) h.settle(SystemClock.uptimeMillis()) // the screen may still be on its way
+        if (hits().isEmpty()) h.jump(q)
+        val stop = SystemClock.uptimeMillis() + most
+        fun go() = hits().isEmpty() && SystemClock.uptimeMillis() < stop
+        if (find_up != q) while (go() && h.scroll("down", null)) Unit
+        if (go()) { find_up = q; while (go() && h.scroll("up", null)) Unit } // the list may have opened in the middle
+        val more = hits().isEmpty() && SystemClock.uptimeMillis() >= stop
+        if (!more || one) find_up = ""
+        return hit() to more
     }
 
     private fun spot(v: Any?): PointF? {
@@ -294,38 +373,53 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
         }
     }
 
-    /** Money and deleting always go past Ed first. The model never has to think about it. */
-    private suspend fun refuse(kind: String, label: String): Out? {
+    /**
+     * Money and deleting always go past Ed first. The model never has to think about it.
+     * seen: the words are the model's own, for something only a picture shows. It may word it differently next time, so then the kind and the app count.
+     */
+    private suspend fun refuse(kind: String, label: String, seen: Boolean = false): Out? {
         if (!Cfg.guard) return null
-        val r = Match.risk(kind, label, task()) ?: return null
+        val r = Match.risk(kind, label, task(), seen) ?: return null
         if (r == 'm' && System.currentTimeMillis() - paid_ok_at < 60_000) return null
-        if (label in denied) return screen("The user already said no to “$label”. Do not try to get there another way. Call done and say it was left as it is.", false)
-        if (live) return permit(label, r)
+        val key = if (seen) "$r in ${h.seen.pkg}" else label
+        if ((denied[key] ?: 0) > Hub.ed_at) return screen("The user already said no to “$label”. Do not try to get there another way. Tell them it was left as it is.", false)
+        if (live) return permit(label, key, r)
         h.busy.unlock() // the call may still look at the screen while we wait
         val said = try { Hub.ask("about to tap “$label” in ${s.app_name(h.seen.pkg)}. ok?", true) } finally { withContext(NonCancellable) { h.busy.lock() } }
         if (Match.yes(said) == true) {
             if (r == 'm') paid_ok_at = System.currentTimeMillis()
             return null
         }
-        denied += label
+        denied[key] = System.currentTimeMillis()
         return screen("The user said no to “$label”. Their words: \"$said\". Do not try to get there another way. If they asked for something else, do that. If not, call done and say it was left as it is.", false)
     }
 
     /** The live voice asks him itself, but his own words decide, not what the model says he said. */
-    private fun permit(label: String, r: Char): Out? {
+    private fun permit(label: String, key: String, r: Char): Out? {
         val where = s.app_name(h.seen.pkg)
-        if (asked != label) {
-            asked = label; asked_at = System.currentTimeMillis()
+        if (asked != key) {
+            asked = key; asked_at = System.currentTimeMillis()
             val q = "about to tap “$label” in $where. ok?"
             Hub.ask.value = Ask(q, true); s.tell_ed(q)
             return screen("NOT pressed yet. “$label” needs the user's yes. Ask them out loud now, in a few words, and stop there. If they say yes, do the same tap again. If they say no, leave it.", false)
         }
-        val said = Voice.words_after(asked_at).joinToString(" ") { it.second }
+        val said = answer()
         val yes = Match.yes(said) ?: return screen("NOT pressed. The user has not said yes or no yet. Ask them out loud and wait for the answer.", false)
-        asked = ""; Hub.ask.value = null; s.untell()
+        drop()
         if (yes) { if (r == 'm') paid_ok_at = System.currentTimeMillis(); return null }
-        denied += label
+        denied[key] = System.currentTimeMillis()
         return screen("The user said no to “$label”. Their words: \"${said.take(200)}\". Leave it as it is and do not try another way.", false)
+    }
+
+    private fun answer() = Voice.words_after(asked_at).joinToString(" ") { it.second }
+    private fun drop() { asked = ""; Hub.ask.value = null; s.untell() }
+
+    /** A question must not stay open, or a yes to something else would count for it. It ends with a no, and when we went on without an answer. */
+    fun let_go(went_on: Boolean) {
+        if (asked.isEmpty()) return
+        val yes = Match.yes(answer())
+        if (yes == false) denied[asked] = System.currentTimeMillis()
+        if (yes == false || yes == null && went_on) drop()
     }
 
     private suspend fun phone_do(action: String, v: String): Out {
@@ -334,11 +428,11 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
         fun need(ex: String): Out? = if (v.isEmpty()) Out("$action needs a value. Example: phone(\"$action\", \"$ex\").", ok = false) else null
         return when (action) {
             "open" -> need("WhatsApp") ?: touch {
-                val t = SystemClock.uptimeMillis()
-                val bad = ph.open(v)
+                val ahead = ph.ahead(v); val t = ahead ?: SystemClock.uptimeMillis()
+                val bad = if (ahead == null) ph.open(v) else null
                 if (bad != null) return@touch screen(bad, false)
                 step("opened $v")
-                h.arrive(ph.target, h.seen.pkg, t)
+                h.arrive(ph.target, if (ahead == null) h.seen.pkg else "", t)
                 screen("Opened $v." + shortcut(h.seen.pkg))
             }
             "brightness" -> need("50") ?: touch {

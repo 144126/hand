@@ -18,6 +18,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -39,10 +40,13 @@ abstract class Live(val sees: Boolean) : WebSocketListener() {
 
     abstract fun url(): String
     abstract fun hello(): JSONObject?
-    abstract fun hear(b64: String)
+    /** 16 kHz, 16 bit, 40 ms at a time. */
+    abstract fun hear(pcm: ByteArray)
     abstract fun say(text: String, from_ed: Boolean, pics: List<ByteArray>)
     abstract fun result(id: String, name: String, out: Out)
     abstract fun got(m: JSONObject)
+    /** Says this as if it had been its own idea. False when it cannot. */
+    open fun aloud(text: String) = false
     /** Tells it something without making it answer. False when this service has no way to do that. */
     open fun know(text: String) = false
     open fun quiet() = Unit
@@ -101,7 +105,7 @@ class Gemini(private val tools: List<Tool>) : Live(sees = true) {
             .put("sessionResumption", JSONObject().apply { if (fresh) put("handle", handle) }))
     }
 
-    override fun hear(b64: String) = send(JSONObject().put("realtimeInput", JSONObject().put("audio", JSONObject().put("data", b64).put("mimeType", "audio/pcm;rate=16000"))))
+    override fun hear(pcm: ByteArray) = send(JSONObject().put("realtimeInput", JSONObject().put("audio", JSONObject().put("data", Base64.encodeToString(pcm, Base64.NO_WRAP)).put("mimeType", "audio/pcm;rate=16000"))))
     override fun quiet() = send(JSONObject().put("realtimeInput", JSONObject().put("audioStreamEnd", true)))
 
     override fun say(text: String, from_ed: Boolean, pics: List<ByteArray>) {
@@ -150,7 +154,7 @@ class Phonic(private val tools: List<Tool>) : Live(sees = false) {
         .put("voice_id", Cfg.phonic_voice).put("system_prompt", Voice.prompt(0, 100_000).also { made_with = ways() }).put("input_format", "pcm_16000").put("output_format", "pcm_24000")
         .put("tools", Tools.phonic(tools)).put("websocket_timeout_sec", 300).put("no_input_end_conversation_sec", 3600).put("detect_voicemail_tone", false)
 
-    override fun hear(b64: String) = send(JSONObject().put("type", "audio_chunk").put("audio", b64))
+    override fun hear(pcm: ByteArray) = send(JSONObject().put("type", "audio_chunk").put("audio", Base64.encodeToString(pcm, Base64.NO_WRAP)))
 
     override fun say(text: String, from_ed: Boolean, pics: List<ByteArray>) {
         Hub.scope.launch {
@@ -219,6 +223,7 @@ object Voice {
     @Volatile private var doing: kotlinx.coroutines.Deferred<Out>? = null
     @Volatile private var left = 0
     @Volatile private var broke = false
+    @Volatile private var stumbled = false // something in this job did not work, so its way is not worth keeping
     private val gone = java.util.concurrent.ConcurrentHashMap.newKeySet<String>() // steps it no longer waits for, because he spoke
     @Volatile private var cut_off = false
     val spoken_over get() = cut_off
@@ -247,7 +252,7 @@ object Voice {
         if (on && !quiet) return
         val s = HandService.it ?: return Hub.note("i cannot use the screen yet. open hand and tap “turn on”, then i can take calls.")
         if (!s.hasPerm(android.Manifest.permission.RECORD_AUDIO)) return Hub.note("i need the microphone. open hand and turn it on.")
-        if (on && using == "claude" && Cfg.phonic_key.isEmpty()) return Hub.note("to talk out loud, claude needs a phonic key. add one in settings.")
+        if (on && using == "claude" && !Thinker.can_talk) return Hub.note("this phone is too old to talk with claude by itself. add a phonic key in settings.")
         if (on) { quiet = false; idle?.cancel(); set(phase); open_sound(); live?.loud(true) } else start(false)
     }
 
@@ -308,7 +313,7 @@ object Voice {
     fun leave_after_speech() { leaving = true; Hub.scope.launch { delay(6000); if (leaving) hang_up() } }
 
     /** The best one that can work right now. */
-    private fun pick() = listOf("claude", Cfg.voice, "phonic", "gemini").firstOrNull { it !in down && when (it) { "claude" -> Claude.on && (quiet || Cfg.phonic_key.isNotEmpty()); "phonic" -> Cfg.phonic_key.isNotEmpty(); else -> Cfg.gemini_key.isNotEmpty() } }
+    private fun pick() = listOf("claude", Cfg.voice, "phonic", "gemini").firstOrNull { it !in down && when (it) { "claude" -> Claude.on && (quiet || Thinker.can_talk); "phonic" -> Cfg.phonic_key.isNotEmpty(); else -> Cfg.gemini_key.isNotEmpty() } }
 
     private fun dial() {
         val b = box!!
@@ -398,7 +403,13 @@ object Voice {
     }
 
     /** words: shown when this bit is played, for sound that arrives long before its turn. */
-    fun speak(b64: String, words: String = "") { if ((b64.isNotEmpty() || words.isNotEmpty()) && !quiet) out.add(Sound(Base64.decode(b64, Base64.DEFAULT), words)) }
+    fun speak(b64: String, words: String = "") = speak(Base64.decode(b64, Base64.DEFAULT), words)
+    fun speak(pcm: ByteArray, words: String) { if ((pcm.isNotEmpty() || words.isNotEmpty()) && !quiet) out.add(Sound(pcm, words)) }
+
+    /** Sound is coming out right now. */
+    val speaking get() = phase == Call.SPEAKING
+    /** Turned down for a moment, because someone seems to talk over it. */
+    @Volatile var soft = false
 
     /** Returns what had been said up to here. */
     fun interrupted(): String { out.clear(); flush = true; return synchronized(pen) { my_line.toString().trim().also { write_down() } } }
@@ -434,7 +445,10 @@ object Voice {
                 broke -> Out("Skipped, because the step before it did not work. Look at the screen it left and choose again.", ok = false)
                 else -> { val a = async { b.run(tools, name, args) }; doing = a; try { a.await() } catch (e: kotlinx.coroutines.CancellationException) { if (!isActive) throw e; STOPPED } }
             }
-            broke = broke || !r.ok
+            if (!r.ok) { broke = true; stumbled = true }
+            // the last step brought its own words: they hear them now, not after one more round of thinking
+            val told = args.optString("say").trim()
+            if (told.isNotEmpty() && r.ok && !halted && !r.parked && "looks the same" !in r.text && l.aloud(told)) r = Out("${r.text}\n\nThey have already heard you say: “$told”. If that is right and nothing is left to do, answer only (quiet).", r.pics)
             parked = r.parked
             Past.add('t', "$name($args)", r.text)
             if (BuildConfig.DEBUG) Log.i("hand", "voice: $name $args -> ${r.text.take(140)}")
@@ -494,7 +508,9 @@ object Voice {
         dog?.cancel()
         if (Hub.task.value.isNotEmpty()) {
             last_job = goal().takeLast(500); carried = ""
-            if (!parked && !halted) Past.last('h')?.let { Memory.save("Did: ${last_job.take(240)} -> ${it.take(240)}", 'a') }
+            val way = box?.way().orEmpty()
+            if (!parked && !halted) Past.last('h')?.let { Memory.did(last_job, it, if (stumbled) "" else way) }
+            stumbled = false
             Hub.task.value = ""; Hub.ask.value = null; been.clear(); done_at = System.currentTimeMillis()
             if (quiet) Hub.lines().lastOrNull { it.who == 'h' }?.let { HandService.it?.tell_ed(it.text) }
         }
@@ -511,6 +527,36 @@ object Voice {
         Hub.task.value = ""; Hub.ask.value = null; Hub.add('s', "stopped"); Hub.caption.value = "stopped"
         done_at = System.currentTimeMillis(); carried = ""; last_job = ""
         if (quiet) end()
+    }
+
+    // ---- small things, at once ----
+
+    /** Does what the phone can do by itself, without waiting for anyone to think. False: this needs a mind. other: it went wrong after all. */
+    fun at_once(text: String, other: () -> Unit): Boolean {
+        val s = HandService.it ?: return false
+        val l = live
+        if (on && l?.sure != true || Cfg.helper || Hub.ask.value != null || synchronized(Hub.attached) { Hub.attached.any { !it.told } }) return false
+        val (act, v) = Match.at_once(text) { s.phone.apps().map { it.name } } ?: run { early(text); return false }
+        if (Hub.task.value.isNotEmpty() && act !in listOf("torch", "volume", "play", "pause", "next", "previous", "time", "date", "battery", "timer")) return false // the screen is in use
+        Hub.scope.launch {
+            val t = SystemClock.uptimeMillis()
+            val said = (box ?: Tools(s, true)).at_once(act, v)
+            if (BuildConfig.DEBUG) Log.i("hand", "at once: ${SystemClock.uptimeMillis() - t} ms $act $v -> $said")
+            if (said == null) return@launch other()
+            Hub.caption.value = said
+            // what they can see for themselves needs no words
+            if (l is Thinker) l.did(text, said, loud = act in listOf("time", "date", "battery", "timer", "alarm")) else { Hub.add('h', said); s.tell_ed(said) }
+            if (act !in listOf("time", "date", "battery")) s.buzz()
+        }
+        return true
+    }
+
+    /** An app takes a second to start, and so does an answer. When the first words name it, both can happen at the same time. */
+    fun early(text: String) {
+        val s = HandService.it ?: return
+        if (Hub.task.value.isNotEmpty() || Hub.ask.value != null) return
+        val v = Match.first_app(text) { s.phone.apps().map { it.name } } ?: return
+        if (s.phone.early(v)) Hub.scope.launch { s.hands.busy.withLock { if (s.wake()) s.phone.open(v) }; if (BuildConfig.DEBUG) Log.i("hand", "early: $v") }
     }
 
     // ---- what we tell the voice ----
@@ -570,6 +616,7 @@ object Voice {
         if (l.talks) return // the next words are on their way
         Hub.level = 0f
         set(if (l.busy) Call.THINKING else Call.LISTENING)
+        box?.let_go(false)
         if (l.sure) { write_down(); if (!l.busy && Hub.ask.value == null) finish() }
         else if (!Cfg.helper && left == 0 && spoke && Hub.ask.value == null && (parked || !cut_off && !Match.midway(after.toString()))) finish()
         if (leaving) return hang_up()
@@ -608,7 +655,7 @@ object Voice {
         val rate = 16000
         val buf = ByteArray(rate * 2 / 25) // 40 ms
         val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val r = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, buf.size * 4))
+        val r = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate * 2)) // a second of room, so a busy moment loses nothing
         if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); Hub.note("the microphone is busy or blocked."); return end() }
         val fx = listOfNotNull(if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(r.audioSessionId) else null, if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(r.audioSessionId) else null)
         fx.forEach { it.enabled = true }
@@ -625,15 +672,15 @@ object Voice {
                 if (!Hub.muted.value) { early.addLast(buf.copyOf(n)); if (early.size > 200) early.removeFirst() } // 8 seconds
                 continue
             }
-            while (early.isNotEmpty()) early.removeFirst().let { l.hear(Base64.encodeToString(it, Base64.NO_WRAP)) }
+            while (early.isNotEmpty()) l.hear(early.removeFirst())
             if (Hub.muted.value) {
                 if (!told) { l.quiet(); told = true }
-                if (l !is Gemini) { buf.fill(0); l.hear(Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)) }
+                if (l !is Gemini) { l.hear(ByteArray(n)) }
                 continue
             }
             told = false
             if (phase == Call.LISTENING) Hub.level = loud(buf, n)
-            l.hear(Base64.encodeToString(buf, 0, n, Base64.NO_WRAP))
+            l.hear(buf.copyOf(n))
         }
         fx.forEach { it.release() }
         r.stop(); r.release()
@@ -650,7 +697,7 @@ object Voice {
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).build()
         t.play()
         val slice = rate * 2 / 25
-        var hush = 0
+        var hush = 0; var low = false
         while (on && run_no == me) {
             if (flush) { flush = false; t.pause(); t.flush(); t.play(); if (phase == Call.SPEAKING) rest() }
             val s = out.poll(160, TimeUnit.MILLISECONDS)
@@ -666,6 +713,7 @@ object Voice {
             while (i < b.size && !flush && on && run_no == me) {
                 val n = minOf(slice, b.size - i)
                 Hub.level = loud(b, n, i)
+                if (soft != low) { low = !low; t.setVolume(if (low) 0.2f else 1f) }
                 if (t.write(b, i, n) < 0) break
                 i += n
             }
@@ -726,11 +774,14 @@ HOW TO TALK
 - They may be in any app while you talk. They do not see a chat.
 - What you get is their speech turned into text. A few words may be misheard: go by what they most likely meant.
 - If it was clearly not meant for you, or they stopped in the middle of a sentence, answer only (quiet) and wait for the rest.
-- Before a job with several steps, first say two or three words, like "on it". Then not a word between the steps.
+- Before a job that needs many steps, first say two or three words, like "on it". Then not a word between the steps.
 
 HOW TO DO THINGS
 - Start right away. Then one tool after another until the whole job is done. Do not ask if you should go on.
-- Most tools answer with the new screen as a list. Each line has a number: [5] button "Send". To press it: tap(5). Numbers change after every step, so only use the newest list. When you are sure of the next few steps on the same screen, call them all at once, such as type and then tap.
+- Most tools answer with the new screen as a list. Each line has a number: [5] button "Send". To press it: tap(5). Numbers change after every step, so only use the newest list.
+- Every answer you give costs them a second of waiting. So think of the whole way first and do it in one go: phone("open", "network settings", then="Hotspot > Use hotspot=on", say="Your hotspot is on."). In the same way, call all the steps you can foresee together. On a screen that is not open yet, name a thing by the words that will be on it; each step waits for its screen. A guess costs nothing: if one does not fit, the rest is skipped and you see where it stopped.
+- Notes from your long memory may come along with their words. "Way:" is how you did it last time: if it fits, do those steps again in one go.
+- When the last step finishes the job and there is nothing to read from the screen first, give that step say: they hear it the moment it works. After that answer only (quiet), unless the screen shows it went differently.
 ${ways("WebSearch looks up any fact you are not sure of.")}
 - They may have linked their mail, calendar or files to Claude. When a job is about those, ToolSearch finds the tools, and they are quicker than the screen.
 - Files on the phone are under /storage/emulated/0. files(...) finds and reads any kind; Write and Edit make and change text files.

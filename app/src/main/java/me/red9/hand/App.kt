@@ -23,6 +23,7 @@ class App : Application() {
         it = this
         Cfg.p = getSharedPreferences("hand", MODE_PRIVATE)
         Hub.dir = filesDir
+        if (Cfg.claude_model == "haiku") Cfg.claude_model = "sonnet"
         Memory.open(this)
         Hub.load()
         Past.load(Hub.lines())
@@ -68,10 +69,12 @@ object Cfg {
     var brain_model by S("subq-savant-latest")
     var brain_effort by S("low")
 
-    /** Claude Code does the thinking, right here on the phone. Phonic is then only its ears and mouth. */
+    /** Claude Code does the thinking, right here on the phone. Its own dictation hears, and a voice on the phone reads out. */
     var claude by B(false)
     var claude_model by S("sonnet")
     var claude_effort by S("low")
+    var ears by S("claude") // what hears and speaks for it: claude code's own ears with a voice on the phone, or "phonic"
+    var own_voice by S("Tilly")
     var claude_session by S("") // the talk to go on with
     var claude_at by S("") // it knows everything up to here
 
@@ -115,7 +118,7 @@ enum class Call { OFF, JOINING, LISTENING, THINKING, SPEAKING }
 
 /** The one place state lives. Every screen draws from here and nothing else. */
 object Hub {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> note("something broke: ${e.message}") })
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> if (BuildConfig.DEBUG) android.util.Log.w("hand", "broke", e); note("something broke: ${e.message ?: e.javaClass.simpleName}") })
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS).build()
     }
@@ -195,6 +198,7 @@ object Hub {
         when {
             Cfg.helper && answer(t) -> Unit
             Cfg.helper && call.value == Call.OFF -> Worker.say(t.ifEmpty { "Look at what I attached and tell me what it is." })
+            t.isNotEmpty() && Voice.at_once(t) { Voice.typed(t) } -> Unit
             else -> Voice.typed(t.ifEmpty { "Look at what I attached and tell me what it is." })
         }
     }

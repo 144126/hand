@@ -19,8 +19,8 @@ android {
         applicationId = "me.red9.hand"
         minSdk = 33
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 7
+        versionName = "1.6"
         for (k in keys) buildConfigField("String", k, "\"\"")
     }
     signingConfigs {
@@ -30,7 +30,8 @@ android {
         }
     }
     buildTypes {
-        debug { for (k in keys) buildConfigField("String", k, "\"${local.getProperty(k, "")}\"") }
+        debug { if (project.hasProperty("mini")) { isMinifyEnabled = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") } // as small and quick as a release, but with the test hooks
+            for (k in keys) buildConfigField("String", k, "\"${local.getProperty(k, "")}\"") }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

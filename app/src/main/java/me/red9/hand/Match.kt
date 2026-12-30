@@ -75,15 +75,21 @@ object Match {
         .replace(Regex("[ \\t\\u00a0]+"), " ").replace(Regex("\\s*\\n\\s*"), "\n").trim()
 
     private val MONEY = Regex("\\b(pay|pay now|send money|transfer|withdraw|buy|buy now|purchase|place order|order now|check ?out|subscribe|donate|place bet|top ?up|confirm (payment|transfer|order|purchase))\\b", RegexOption.IGNORE_CASE)
+    /** Kinds that do nothing when tapped. */
+    val STILL = listOf("text", "heading", "image", "row")
+
+    /** Shops write only the price on the button that pays. */
+    private val PRICE = Regex("(from|only|for|get)?\\s*([$€£₦¥₹]\\s*\\d[\\d.,]*|\\d[\\d.,]*\\s*([$€£₦¥₹]|usd|eur|gbp|ngn|naira|dollars?))\\s*(/.*)?", RegexOption.IGNORE_CASE)
     private val GONE = Regex("\\b(delete|erase|uninstall|remove|wipe|reset|clear (all|data|storage|history)|log ?out|sign ?out|deactivate|close account)\\b", RegexOption.IGNORE_CASE)
 
     /**
      * Should Ed be asked before this tap? 'm' money, 'd' losing something, null for no.
      * Deleting is fine without asking when his own words already told us to.
+     * seen: not the words on it, but how someone who saw a picture of it describes it.
      */
-    fun risk(kind: String, label: String, task: String): Char? {
-        if (kind in listOf("field", "text", "heading", "image", "row") || label.length > 60) return null
-        if (MONEY.containsMatchIn(label)) return 'm'
+    fun risk(kind: String, label: String, task: String, seen: Boolean = false): Char? {
+        if (kind in STILL || kind == "field" || label.length > 60 && !seen) return null
+        if (MONEY.containsMatchIn(label) || kind != "item" && PRICE.matches(label.trim()) || seen && PRICE.containsMatchIn(label) && "button" in label.lowercase()) return 'm'
         if (GONE.containsMatchIn(label) && !Regex("\\b(delet|eras|uninstall|remov|wip|reset|clear|log ?out|sign ?out|deactivat|clos|unsubscrib|clean|get rid)", RegexOption.IGNORE_CASE).containsMatchIn(task)) return 'd'
         return null
     }
@@ -104,6 +110,12 @@ object Match {
     fun halt(t: String) = WORD.findAll(t.lowercase()).map { it.value }.toList().let { w -> w.any(STOP::contains) && w.all { it in STOP || it in AROUND } }
     private val STOP = setOf("stop", "wait", "cancel", "hold", "hang", "quit", "no", "nevermind", "mind", "pause", "enough")
     private val AROUND = "please now ok okay hey hand just it that this there all of everything never on oh uh um so then actually don't don t doing".split(' ').toSet()
+
+    /** Our own voice, back in through the microphone: these words, in this order, are in what we said. One in four may be misheard. */
+    fun echo(words: String, said: String): Boolean {
+        val w = WORD.findAll(words.lowercase()).map { it.value }.toList(); val s = WORD.findAll(said.lowercase()).map { it.value }.toList()
+        return w.isNotEmpty() && (0..s.size - w.size).any { i -> w.indices.count { w[it] == s[i + it] } * 4 >= w.size * 3 }
+    }
 
     /** Where the first whole sentence ends, 0 when there is none yet. Very short ones wait for more, so "Dr. " is not read as one. */
     fun sentence_end(t: CharSequence): Int = Regex("[.!?…][\"')”’]*\\s+|\\n+").findAll(t).firstOrNull { it.range.last >= 15 || '\n' in it.value }?.let { it.range.last + 1 } ?: 0
@@ -141,6 +153,77 @@ object Match {
 
     /** Android has several names for one app's private folder: /data/data/<app>, /data/user/0/<app>, and through /proc. */
     fun own(path: String, app: String) = path.startsWith("/proc/") || path.startsWith("/data/") && path.split('/').contains(app)
+
+    /** A line's number, however it is written: 5, "5", "[5]", "line 5". Null when it is words, like "Display 5G". */
+    fun line(v: Any?): Int? = if (v is Number) v.toInt() else LINE.matchEntire(v?.toString().orEmpty())?.groupValues?.get(1)?.toInt()
+    private val LINE = Regex("\\W*(?:line |item )?(\\d{1,4})(?:\\.0)?\\W*", RegexOption.IGNORE_CASE)
+
+    /** Which of these labels the words mean. A whole match beats a first word, which beats a word in the middle; only the best kind is given. */
+    fun named(words: String, labels: List<String>): List<Int> {
+        fun tidy(t: String) = t.replace(GAP, " ").trim(' ', '"', '“', '”', '\'', '.', '…').lowercase()
+        val q = tidy(words)
+        if (q.isEmpty()) return emptyList()
+        fun rank(l: String): Int {
+            val t = tidy(l); val at = t.indexOf(q)
+            if (at < 0) return 0
+            val end = at + q.length
+            val whole = (end == t.length || !t[end].isLetterOrDigit()) && (at == 0 || !t[at - 1].isLetterOrDigit())
+            return when { t == q -> 5; !whole -> 1; at == 0 && t.startsWith(" · ", end) -> 4; at == 0 -> 3; else -> 2 }
+        }
+        val r = labels.map(::rank); val top = r.maxOrNull() ?: 0
+        return if (top == 0) emptyList() else r.indices.filter { r[it] == top }
+    }
+    private val GAP = Regex("\\s+")
+
+    /**
+     * Small things the phone can do the moment they are asked for, with nobody thinking about it: what phone(...) should do.
+     * Only when the whole sentence is exactly that. Anything more, or anything unsure, is null and goes to the mind.
+     */
+    fun at_once(text: String, apps: () -> List<String>): Pair<String, String>? {
+        var t = text.lowercase().replace('’', '\'').replace(NOISE, " ").replace(GAP, " ").trim(' ', '.', '!', '?', ',')
+        while (true) { val was = t; t = t.replace(BEFORE, "").replace(AFTER, "").trim(' ', '.', '!', '?', ','); if (t == was) break }
+        AT_ONCE.firstNotNullOfOrNull { (r, act, value) -> r.matchEntire(t)?.let { act to value(it.groupValues) } }?.let { return if (it.first == "volume" || it.first == "brightness") it.takeIf { (_, v) -> (v.toIntOrNull() ?: 0) <= 100 } else it }
+        return Regex("$OPEN(.+?)(?: app)?").matchEntire(t)?.let { app(it.groupValues[1], apps) }?.let { "open" to it }
+    }
+    private const val OPEN = "(?:open|launch|start)(?: up)? (?:the |my )?"
+
+    /** Exactly one app, or a page of the settings, by its name. */
+    private fun app(t: String, apps: () -> List<String>): String? =
+        if (t == "settings" || t.endsWith("settings") && t.removeSuffix(" settings").removeSuffix(" page") in Phone.SETTINGS) t
+        else apps().filter { it.equals(t, true) || it.equals("$t app", true) }.singleOrNull()
+
+    /** "Open WhatsApp and tell mum I'm late": WhatsApp, which can be on its way before the rest is even said. */
+    fun first_app(text: String, apps: () -> List<String>): String? {
+        var t = text.lowercase().trim(); while (true) { val was = t; t = t.replace(BEFORE, "").trimStart(' ', ','); if (t == was) break }
+        return FIRST.matchAt(t, 0)?.let { app(it.groupValues[1], apps) }
+    }
+    private val FIRST = Regex("$OPEN([^,.!?]+?)(?: app)?(?:,| and| then| to)(?:\\s|$)")
+    private val NOISE = Regex("[,;]|:(?!\\d)|\\b(uh|um|uhm|erm)\\b")
+    private val BEFORE = Regex("^(hey|hi|ok|okay|yo|hand|please|just|now|and|then|can you|could you|would you|will you|i want you to|quickly|go ahead and)[\\s,]+")
+    private val AFTER = Regex("\\s+(please|now|for me|thanks|thank you|quickly|real quick|right now|again)$")
+    private val AT_ONCE: List<Triple<Regex, String, (List<String>) -> String>> = run {
+        val light = "(?:the |my )?(?:torch|flash ?light|flash|torch ?light)"
+        val sound = "(?:the |my )?(?:phone |media |music )?(?:volume|sound)"
+        val song = "(?:the |this |my )?(?:music|song|track|video|audio|podcast)"
+        fun of(r: String, act: String, v: (List<String>) -> String = { "" }) = Triple(Regex(r), act, v)
+        listOf(
+            of("(?:turn|switch|put) (on|off) $light|(?:turn|switch|put) $light (on|off)|$light (on|off)", "torch") { it.drop(1).first(String::isNotEmpty) },
+            of("(?:turn |put )?$sound (up|down)|(?:turn|put) (up|down) $sound", "volume") { it.drop(1).first(String::isNotEmpty) },
+            of("(?:raise|increase) $sound|louder|make it louder", "volume") { "up" }, of("(?:lower|reduce|decrease) $sound|quieter|make it quieter", "volume") { "down" },
+            of("(?:set |turn |put )?$sound (?:up |down )?(?:to |at )?(\\d{1,3})(?: ?%| percent)?", "volume") { it[1] }, of("(?:set |turn |put )?$sound (?:up )?(?:to )?(?:the )?(?:full|max|maximum)|(?:full|max|maximum) volume", "volume") { "max" },
+            of("mute|mute $sound|mute (?:the |my )?phone", "volume") { "mute" },
+            of("(?:set |turn |put )?(?:the |my )?(?:screen )?brightness (?:up |down )?(?:to |at )?(\\d{1,3})(?: ?%| percent)?", "brightness") { it[1] }, of("(?:set |turn |put )?(?:the |my )?(?:screen )?brightness (?:up )?(?:to )?(?:the )?(?:full|max|maximum)|(?:full|max|maximum) brightness", "brightness") { "100" },
+            of("go home|home|(?:go to |show )?(?:the |my )?home screen", "home"), of("go back|back", "back"), of("(?:show |open )?(?:the |my )?recent apps|recents", "recents"),
+            of("lock (?:the |my )?(?:phone|screen)", "lock"), of("(?:take a |take )?(?:screenshot|screen shot)", "screenshot"),
+            of("pause|pause $song|stop $song", "pause"), of("resume|play|resume $song|unpause", "play"),
+            of("next|(?:play (?:the )?)?next (?:song|track|one|video)|skip|skip (?:the |this )?(?:song|track|one)", "next"), of("(?:play (?:the )?)?(?:previous|last) (?:song|track|one|video)", "previous"),
+            of("(?:set |start )?(?:a |the )?timer (?:for )?(\\d+ (?:hours?|minutes?|mins?|seconds?|secs?)(?:(?: and)? \\d+ (?:minutes?|mins?|seconds?|secs?))?)|(?:set |start )?(?:a )?(\\d+)[ -](hour|minute|second) timer", "timer") { it[1].ifEmpty { "${it[2]} ${it[3]}s" } },
+            // only with am or pm: 7:30 alone could be either
+            of("(?:set |create )?(?:an |the |my )?alarm (?:for |at )?(\\d{1,2}(?:[:.]\\d{2})? ?[ap]\\.?m\\.?)|wake me (?:up )?at (\\d{1,2}(?:[:.]\\d{2})? ?[ap]\\.?m\\.?)", "alarm") { it.drop(1).first(String::isNotEmpty) },
+            of("what time is it|what's the time|what is the time|tell me the time|the time", "time"), of("what's the date|what is the date|what day is it|what's today's date|what is today's date|what is today|what day is today", "date"),
+            of("(?:what is|what's|how is|how's) (?:the |my )?battery(?: at| level| like| percentage)?|how much battery (?:do i have|is there)(?: left)?|how much battery(?: is)? left|battery(?: level| percentage)?|(?:what is|what's) (?:the |my )?(?:phone's )?battery (?:level|percentage|at)", "battery"),
+        )
+    }
 
     /** Models write numbers as 5, "5", "[5]" or 5.0. All mean 5. */
     fun number(v: Any?): Int? = when (v) { is Number -> v.toInt(); null -> null; else -> Regex("-?\\d+").find(v.toString())?.value?.toInt() }

@@ -23,6 +23,7 @@ import android.provider.ContactsContract
 import android.provider.Settings
 import android.view.KeyEvent
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -40,11 +41,11 @@ class Phone(private val s: HandService) {
     private var cached: List<AppInfo> = emptyList()
     @Volatile private var cached_at = 0L
 
-    /** An app came or went: what we knew is old. */
-    fun forget_apps() { cached_at = 0 }
+    /** An app came or went: what we knew is old. Their names take a moment to collect, so that is done before anyone asks. */
+    fun forget_apps() { cached_at = 0; Hub.scope.launch { apps() } }
 
-    fun apps(): List<AppInfo> {
-        if (System.currentTimeMillis() - cached_at > 60_000) {
+    @Synchronized fun apps(): List<AppInfo> {
+        if (System.currentTimeMillis() - cached_at > 3600_000) {
             cached = s.packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
                 .map { AppInfo(it.loadLabel(s.packageManager).toString(), it.activityInfo.packageName) }.distinctBy { it.pkg }.sortedBy { it.name.lowercase() }
             cached_at = System.currentTimeMillis()
@@ -73,12 +74,25 @@ class Phone(private val s: HandService) {
         return go(i, hit.name)
     }
 
+    private var early = ""
+    private var early_at = 0L
+    /** This will be needed in a moment, so it is opened now. False when that is known already. When it is then asked for, it is there, see [ahead]. */
+    fun early(what: String): Boolean {
+        if (what.equals(early, true) && SystemClock.uptimeMillis() - early_at < 20_000) return false
+        early = what; early_at = SystemClock.uptimeMillis(); target = null
+        return true
+    }
+    /** What was opened ahead just now. */
+    val opening get() = early.takeIf { it.isNotEmpty() && SystemClock.uptimeMillis() - early_at < 5000 }
+    /** When this was opened ahead, if it was, and nothing else since. */
+    fun ahead(what: String): Long? = early_at.takeIf { what.trim().equals(early, true) && SystemClock.uptimeMillis() - it < 20_000 && target != null && s.top_root()?.packageName == target }.also { early = "" }
+
     /** The app the last open() is heading for. */
     var target: String? = null
         private set
 
     private fun go(i: Intent, name: String): String? =
-        runCatching { target = i.component?.packageName ?: i.resolveActivity(s.packageManager)?.packageName?.takeIf { it != "android" }; s.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.exceptionOrNull()?.let { "Nothing on this phone can open \"$name\"." }
+        runCatching { target = i.component?.packageName ?: i.resolveActivity(s.packageManager)?.packageName?.takeIf { it != "android" }; s.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)) }.exceptionOrNull()?.let { "Nothing on this phone can open \"$name\"." }
 
     fun volume(v: String): String {
         val am = s.getSystemService(AudioManager::class.java)
@@ -199,6 +213,8 @@ class Phone(private val s: HandService) {
         val free = Environment.getDataDirectory().usableSpace / 1_000_000_000
         return "${now()}. Battery ${b.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)}%${if (b.isCharging) ", charging" else ""}. $net. Next alarm: $next. Free storage: $free GB."
     }
+
+    fun battery(): String = s.getSystemService(BatteryManager::class.java).let { "Your battery is at ${it.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)} percent${if (it.isCharging) " and charging" else ""}." }
 
     fun now(): String = SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", Locale.US).format(Date())
     fun model(): String = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}"

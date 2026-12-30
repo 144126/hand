@@ -71,6 +71,9 @@ object Memory {
         return l.embed(t, ask)
     }
 
+    /** They are about to ask something. */
+    fun ready() { if (leaf == null) Hub.scope.launch(Dispatchers.Default) { synchronized(this@Memory) { if (leaf == null) embed("hello", true) } } }
+
     private fun read(where: String, vararg a: String): List<Note> = db.rawQuery("SELECT i, c, k, t FROM n WHERE x = 0 AND $where", a).use { c ->
         buildList { while (c.moveToNext()) add(Note(c.getLong(0), c.getLong(1), c.getString(2)[0], c.getString(3))) }
     }
@@ -83,6 +86,13 @@ object Memory {
         if (replaces != null && replaces != id) { db.execSQL("UPDATE n SET x = ? WHERE i = ?", arrayOf(System.currentTimeMillis(), replaces)); near.drop(replaces) }
         Hub.scope.launch(Dispatchers.Default) { learn() }
         return id
+    }
+
+    /** A job that is over. The same job done again takes the place of the last time. way: the steps, when all of them worked. */
+    fun did(job: String, how: String, way: String) {
+        val head = "Did: ${job.replace(Regex("\\s+"), " ").trim().take(200)} ->"
+        val old = read("k = 'a' AND lower(substr(t, 1, ${head.length})) = lower(?)", head).lastOrNull()
+        save("$head ${how.take(160)}" + if (way.isEmpty()) "" else " Way: ${way.take(160)}", 'a', old?.id)
     }
 
     fun forget(id: Long) = (db.delete("n", "i = ?", arrayOf(id.toString())) > 0).also { near.drop(id) }

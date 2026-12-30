@@ -68,7 +68,7 @@ class HandService : AccessibilityService() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("call", "live call", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel("ask", "questions and results", NotificationManager.IMPORTANCE_HIGH))
-        orb = Orb(this)
+        orb = Orb(this); phone.forget_apps()
         registerReceiver(apps, IntentFilter().apply { listOf(Intent.ACTION_PACKAGE_ADDED, Intent.ACTION_PACKAGE_REMOVED, Intent.ACTION_PACKAGE_REPLACED).forEach(::addAction); addDataScheme("package") })
         Hub.scope.launch { // one place decides if we are in the foreground
             combine(Hub.call, Hub.task) { c, t -> (c != Call.OFF) to t }.collect { (calling, task) -> foreground(calling, task) }
@@ -165,6 +165,10 @@ class HandService : AccessibilityService() {
         return !locked()
     }
 
+    /** The last picture in one number, without what the list knows anyway. The same number: nothing has moved there. */
+    @Volatile var sight = 0
+        private set
+
     /** A JPEG of the screen. With numbers, each item from the last list wears its number. */
     suspend fun picture(numbers: Screen? = null, wide: Int = 720): ByteArray? {
         for (i in 1..4) {
@@ -196,6 +200,11 @@ class HandService : AccessibilityService() {
         val k = minOf(1f, wide.toFloat() / minOf(soft.width, soft.height))
         val out = Bitmap.createScaledBitmap(soft, (soft.width * k).toInt(), (soft.height * k).toInt(), true).let { if (it.isMutable) it else it.copy(Bitmap.Config.ARGB_8888, true) }
         if (numbers != null) {
+            val w = out.width; val h = out.height
+            val dots = IntArray(w * h); out.getPixels(dots, 0, w, 0, 0, w, h)
+            for (i in numbers.items) if (i.label.isNotEmpty() && i.kind !in Match.STILL)
+                for (y in (i.box.top * k).toInt().coerceIn(0, h) until (i.box.bottom * k).toInt().coerceIn(0, h)) { val a = (i.box.left * k).toInt().coerceIn(0, w); dots.fill(0, y * w + a, y * w + (i.box.right * k).toInt().coerceIn(a, w)) }
+            sight = dots.contentHashCode()
             val c = Canvas(out)
             val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 20f; isFakeBoldText = true; color = Color.BLACK }
             val back = Paint().apply { color = Color.YELLOW }

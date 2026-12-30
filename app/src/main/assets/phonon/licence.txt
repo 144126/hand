@@ -1,0 +1,5 @@
+The voice in this folder is Phonon 4.5M (English, nine voices) by Gradium, unchanged.
+https://huggingface.co/gradium/phonon-4.5m-en-9voices
+Licence: CC BY-NC 4.0, https://creativecommons.org/licenses/by-nc/4.0/ (not for commercial use)
+
+It is run by ptts, also by Gradium: https://github.com/gradium-ai/xn-ptts, MIT or Apache-2.0.

@@ -255,7 +255,10 @@ class MainActivity : Activity() {
         steps.addView(Ui.text(this, "set up: ${all.count { it.done }} of ${all.size} done", 14, Ui.QUIET).at(top = 12, bottom = 8))
         steps.addView(Ui.column(this, Ui.text(this, next.name, 20, bold = true), Ui.text(this, next.why, 16, Ui.QUIET).apply { tag = "why" }.at(top = 6), Ui.button(this, next.button, tap = next.go).at(top = 16)).apply {
             background = Ui.round(context, Ui.RAISED, Ui.PANEL); val p = dp(context, 16); setPadding(p, p, p, p)
-            if (next.button == "paste") addView(Ui.button(context, "type them in", false) { show_settings() }.at(top = 8))
+            if (next.button == "paste") {
+                addView(Ui.button(context, "type them in", false) { show_settings() }.at(top = 8))
+                if (Claude.fits) addView(Ui.button(context, "use my claude plan, no keys", false) { Cfg.claude = true; Cfg.helper = false; show_settings() }.at(top = 8))
+            }
             else if (HandService.it == null) addView(Ui.button(context, "help, the switch is grey", false) { help() }.at(top = 8))
         }.at())
     }
@@ -330,7 +333,7 @@ class MainActivity : Activity() {
                     choice("effort", Cfg.brain_effort, listOf(Ui.Option("", "its own default"), Ui.Option("low", "low", "fastest"), Ui.Option("medium", "medium"), Ui.Option("high", "high", "slowest"))) { Cfg.brain_effort = it }
                 }
                 else -> {
-                    say("claude code hears every word you say, thinks, and uses the phone. phonic only listens and reads its answer out. if your plan runs out, the live voice takes over by itself.")
+                    say("claude code hears you, thinks, and uses the phone. its answer is read out by a small voice that lives on this phone. if your plan runs out, the live voice takes over by itself, if you have a key for one.")
                     val busy = Claude.state.value
                     when {
                         !Claude.fits -> say("this phone only runs 32-bit apps, and claude code needs a 64-bit one.")
@@ -344,8 +347,10 @@ class MainActivity : Activity() {
                         }
                         else -> {
                             if (busy.isNotEmpty()) { say(busy); col.addView(Ui.button(c, "sign in again") { Claude.sign_in { url -> runOnUiThread { browse(url) } } }.at(top = 12)) } else say("ready. a change here starts with the next call.")
-                            if (Cfg.phonic_key.isEmpty()) say("to talk out loud it needs a phonic key. typing works without one.")
-                            choice("claude model", Cfg.claude_model, few("haiku" to "quickest, uses the least of your plan", "sonnet" to "quick and clever", "opus" to "cleverest, slower, uses the most")) { Cfg.claude_model = it }
+                            if (OwnEars.able) choice("ears and voice", Cfg.ears, few("claude" to "claude code hears, this phone speaks. english, no key", "phonic" to "other languages, needs a phonic key")) { Cfg.ears = it; thinker() }
+                            if (OwnEars.able && Cfg.ears == "claude") choice("voice", Cfg.own_voice, Phonon.VOICES.map { Ui.Option(it, it.lowercase()) }) { Cfg.own_voice = it }.also { say("the voice is phonon by gradium, cc by-nc 4.0.") }
+                            else if (Cfg.phonic_key.isEmpty()) say("to talk out loud it needs a phonic key. typing works without one.")
+                            choice("claude model", Cfg.claude_model, few("sonnet" to "quick and clever", "opus" to "cleverest, slower, uses the most")) { Cfg.claude_model = it }
                             choice("claude effort", Cfg.claude_effort, few("low" to "quickest", "medium" to "", "high" to "thinks longest, slowest")) { Cfg.claude_effort = it }
                             var sure = false
                             col.addView(Ui.button(c, "remove claude code", false) { }.apply { pressable { if (!sure) { sure = true; text = "tap again to sign out and remove it"; background = Ui.round(c, Ui.RED, Ui.PILL) } else { Voice.end(); Claude.remove(); who = ""; show_settings() } } }.at(top = 16))

@@ -4,7 +4,8 @@ An Android app that uses your phone for you. You talk to it like a phone call, o
 
 - **Live call over every app.** Tap the floating button and talk. It answers out loud, does the job in the background and tells you when it is done. You can interrupt it, add to a job, or say stop.
 - **One mind.** Phonic 1.1 does the talking and the tapping. Gemini Live takes over by itself if Phonic drops or runs out of credit. A second model for the screen work is there as a switch, off by default.
-- **Or Claude Code thinks.** Signed in with your own Claude plan, running right here on the phone, no computer needed. Phonic is then only its ears and mouth.
+- **Or Claude Code thinks.** Signed in with your own Claude plan, running right here on the phone, no computer needed. Its own dictation hears you and a small voice on the phone (Phonon) answers, so it needs no key at all.
+- **Small things at once.** Torch, volume, brightness, timers, alarms, music, time, battery and opening an app happen the moment you ask, with no AI in between.
 - **Floating button.** Tap for talk, mute, type, attach, words and stop. Hold to start or end a call. Drag it anywhere.
 - **Its words, one line high.** Beside the button. Scrolls by itself, drag to read back, tap for more lines, or turn it off.
 - **Pictures and files.** Attach them from anywhere, or share them to hand from another app.
@@ -50,12 +51,14 @@ So a model only has to say `tap(3)`. Every tool answers with what happened, the 
 | `Later.kt` | watches for slow things and wakes the job up again |
 | `Memory.kt`, `Near.kt`, `Leaf.kt` | long memory: the notes in SQLite, what they mean in a flat file of 804 bytes a note, and the 17 MB model that works the meaning out |
 | `Voice.kt` | the call and the job: microphone, speaker, Phonic and Gemini, one step after another |
-| `Claude.kt` | Claude Code on the phone: getting it, signing in, running it, and the live voice made of it and Phonic |
+| `Claude.kt` | Claude Code on the phone: getting it, signing in, running it, and the live voice made of it and its ears |
+| `Own.kt`, `native/` | the ears and mouth that need nobody else: Claude Code's dictation in a hidden terminal, and Phonon |
+| `Match.kt` | small rules with no AI: what is risky to tap, what can be done at once, which line is meant |
 | `Worker.kt` | the second model, only when it is switched on |
 | `Orb.kt` | everything that floats |
 | `MainActivity.kt`, `Ui.kt` | the app itself, and its look |
 
-Plain Kotlin and Android views. The only libraries are OkHttp and coroutines. The app is about 16 MB, nearly all of it the memory model.
+Plain Kotlin and Android views. The only libraries are OkHttp and coroutines. The app is about 34 MB: the memory model, the voice, and the code that runs the voice.
 
 **Claude Code on the phone.** Anthropic makes no Android build, but its Linux build runs as it is: Android is Linux underneath. `Claude.kt` downloads it from Anthropic's own npm package when you ask for it (165 MB, 350 MB unpacked), checks it against Anthropic's fingerprint, and never changes it. It is not part of this app. Four things make it work:
 
@@ -64,7 +67,23 @@ Plain Kotlin and Android views. The only libraries are OkHttp and coroutines. Th
 - Android blocks a few Linux calls. Claude Code copes with that by itself on ARM phones. On Intel-type devices (the emulator, Chromebooks) `shim/shim.c` turns the old calls into their newer twins.
 - Everything goes over one pipe: your words in, its words out, and hand's own tools as an MCP server on that same pipe. No port is open for them.
 
-It signs in on Claude's own page in your browser; the sign-in is kept by Claude Code in hand's private folder. Phonic gets a prompt that keeps it silent and one tool, `pass_on`, that it calls whenever you have spoken; each sentence Claude writes goes to Phonic's `say`, which reads it word for word. Sound that hand did not ask for is dropped. To the rest of the app this is one more live voice (`Thinker`), so the money and delete check, waiting, stopping and typed jobs are the same code. If your plan runs out or Claude cannot be reached, Phonic or Gemini takes the job over. Unused, it stays up for ten minutes, then gives its memory back.
+It signs in on Claude's own page in your browser; the sign-in is kept by Claude Code in hand's private folder. To the rest of the app this is one more live voice (`Thinker`), so the money and delete check, waiting, stopping and typed jobs are the same code. If your plan runs out or Claude cannot be reached, Phonic or Gemini takes the job over. Unused, it stays up for ten minutes, then gives its memory back.
+
+**Its ears.** Claude Code can take dictation (`/voice`), but only in its own terminal, and only from a microphone. So hand starts a second, equally unchanged Claude Code in a terminal nobody sees (`OwnEars`, about 80 MB of its own), presses its talk key, and reads the words off its screen in the plain mode made for screen readers. The sound comes from hand: where Linux has no microphone, Claude Code starts a program called `rec`, and here that is `native/rec.c`, which passes on what hand hears. The words are never sent off there, the Claude that thinks gets them. After 40 seconds without a voice it lets go of the line, so silence costs no data.
+
+- The far side waits for most of a second of silence before it gives the last word. It counts sound, not time, so hand sends that silence all at once: the last word comes about 0.4 s sooner.
+- If hand hears its own voice come back, it knows its own words and ignores them. When someone else seems to talk, it turns itself down at once and stops when the first words are there.
+
+**Its mouth.** [Phonon 4.5M](https://huggingface.co/gradium/phonon-4.5m-en-9voices) by Gradium, 11.5 MB, English, nine voices. **Its licence is CC BY-NC 4.0: not for commercial use.** Anyone who sells hand has to swap it, for example for phonon-31m-en (Apache-2.0, 64 MB). It runs through Gradium's `ptts` (MIT or Apache-2.0). `native/build.sh` builds it; needs Rust and the Android NDK. Phones older than about 2018 lack the arithmetic it needs, and other languages need another voice: there Phonic listens and reads out instead ("ears and voice" in settings). Phonic gets a prompt that keeps it silent and one tool, `pass_on`, that it calls whenever you have spoken; what it says by itself is dropped.
+
+**Fast.** Every answer from Claude takes about a second, so hand saves on answers, not on milliseconds:
+
+- Small things never go to Claude (`Match.at_once`), only a whole sentence that is exactly one of them.
+- `phone("open", "network settings", then="Hotspot > Use hotspot=on", say="Your hotspot is on.")` is a whole job in one answer. Things on a screen that is not open yet are named by their words. A switch says which way it should end up, so it is never flipped the wrong way.
+- `say` on the last step is spoken the moment the step works, without asking Claude again.
+- What the long memory knows about a request comes along with it, and so does the way the same job was done last time.
+- A line to Claude is dialled the moment you start to talk or type (`Door`).
+- "Open WhatsApp and tell mum …": WhatsApp starts as soon as those first words are heard, while you are still talking and Claude has yet to think (`Voice.early`).
 
 **Staying one call.** Phonic keeps a broken line for about 30 seconds and Gemini a finished one for two hours, so inside that hand picks up the very same session. After that the new line gets `Past.kt`: every word both of you said, every step and its result. Only old screens are left out.
 
@@ -101,5 +120,6 @@ One voice key and the brain are enough. The same lines in `local.properties` go 
 
 - Everything on the screen while it works goes to the model you picked. Google may use what goes through a free Gemini key to improve its products.
 - It tells Android it is an accessibility tool. Without that, Android hides permission pop-ups and some other screens from it. That is fine for your own phone, but the Play Store would not accept it.
+- Before a tap that pays or deletes it asks you. In apps that are only a picture, like games, it has to say what is written on the button first, and the same check runs on that. This rests on Claude reading the picture right.
 - It cannot get past a PIN, a fingerprint or an app that blocks screen readers. It asks you to do that part.
 - Test builds listen for `adb shell am broadcast -n me.red9.hand/.Poke --es say "turn the torch on"`. Release builds do not.

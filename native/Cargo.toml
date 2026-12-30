@@ -1,0 +1,20 @@
+# The parts of hand that cannot be Kotlin: the voice that runs on the phone, and a terminal for Claude Code's ears.
+[package]
+name = "hand"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ptts = { version = "=0.10.2", features = ["hf"] }
+jni = "0.21"
+libc = "0.2"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "unwind" # a voice that stumbles must not take the app with it
+strip = "symbols"

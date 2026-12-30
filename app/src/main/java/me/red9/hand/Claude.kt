@@ -26,7 +26,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import kotlin.concurrent.thread
 
@@ -139,11 +141,44 @@ object Claude {
         val lib = HandService.it?.applicationInfo?.nativeLibraryDir ?: App.it.applicationInfo.nativeLibraryDir
         val tmp = File(dir, "tmp").apply { mkdirs() }; home.mkdirs(); val work = File(dir, "work").apply { mkdirs() }
         val shim = File(lib, "libshim.so").takeIf { it.exists() }?.let { listOf("--preload", it.path) }.orEmpty()
+        val how = mapOf("CLAUDE_CODE_MAX_RETRIES" to "3", "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS" to "1", "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS" to "0", "CLAUDE_CODE_DISABLE_ARTIFACT" to "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY" to "1", "DISABLE_UPDATES" to "1",
+            // no copies of files it changes, no made-up titles for talks nobody sees; and its small jobs, like reading a web page, go to sonnet too
+            "CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING" to "1", "CLAUDE_CODE_DISABLE_TERMINAL_TITLE" to "1", "ANTHROPIC_DEFAULT_HAIKU_MODEL" to "claude-sonnet-5-6")
+        // test builds: a claude on the computer, reached through adb reverse, so no sign-in has to be on the test phone
+        if (BuildConfig.DEBUG && File(dir, "far").exists()) return ProcessBuilder("/system/bin/sh", "-c", "(printf '%s\\n' \"$1\"; cat) | toybox nc 127.0.0.1 7788", "far", JSONObject().put("args", JSONArray(a.toList())).put("env", JSONObject(how)).toString()).directory(work)
         return ProcessBuilder(listOf("$lib/libmusl.so") + shim + (bin?.path ?: throw IOException("claude code is not on this phone")) + a).directory(work).apply {
-            environment().putAll(mapOf("HOME" to home.path, "TMPDIR" to tmp.path, "CLAUDE_CODE_TMPDIR" to tmp.path, "TZ" to java.util.TimeZone.getDefault().id, "LANG" to "C.UTF-8",
-                "HTTPS_PROXY" to Door.url, "HTTP_PROXY" to Door.url, "CLAUDE_CODE_PROXY_RESOLVES_HOSTS" to "1", "DISABLE_UPDATES" to "1", "CLAUDE_CODE_MAX_RETRIES" to "3",
-                "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS" to "1", "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS" to "0", "CLAUDE_CODE_DISABLE_ARTIFACT" to "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY" to "1"))
+            environment().putAll(how + mapOf("HOME" to home.path, "TMPDIR" to tmp.path, "CLAUDE_CODE_TMPDIR" to tmp.path, "TZ" to java.util.TimeZone.getDefault().id, "LANG" to "C.UTF-8",
+                "HTTPS_PROXY" to Door.url, "HTTP_PROXY" to Door.url, "CLAUDE_CODE_PROXY_RESOLVES_HOSTS" to "1"))
         }
+    }
+
+    // ---- its ears, see OwnEars ----
+
+    /** Where the second one lives: an empty folder it trusts, with a "rec" program in it that gives it hand's sound. */
+    fun ears_dir(): File {
+        val d = File(dir, "ears").apply { mkdirs() }.canonicalFile; home.mkdirs() // the name claude code will know it by
+        val rec = File(d, "rec"); rec.delete(); android.system.Os.symlink(File(App.it.applicationInfo.nativeLibraryDir, "librec.so").path, rec.path)
+        // it has been welcomed already: nobody is there to press enter on its first screens
+        val f = File(home, ".claude.json"); val c = runCatching { JSONObject(f.readText()) }.getOrElse { JSONObject() }
+        val all = c.optJSONObject("projects") ?: JSONObject().also { c.put("projects", it) }
+        val here = all.optJSONObject(d.path) ?: JSONObject().also { all.put(d.path, it) }
+        if (!c.optBoolean("hasCompletedOnboarding") || !here.optBoolean("hasTrustDialogAccepted")) {
+            c.put("hasCompletedOnboarding", true).put("theme", c.optString("theme", "dark")); here.put("hasTrustDialogAccepted", true)
+            val new = File(home, ".claude.json.hand"); new.writeText(c.toString()); new.renameTo(f)
+        }
+        return d
+    }
+
+    fun ears_command(d: File, mic: File): Pair<List<String>, Map<String, String>> {
+        val b = command("--ax-screen-reader", "--model", "sonnet", "--effort", "low", "--setting-sources", "", "--tools", "", "--no-chrome", "--permission-mode", "manual", "--strict-mcp-config", "--mcp-config", """{"mcpServers":{}}""",
+            // nothing said here is ever sent off from here, not even by accident
+            "--settings", """{"voice":{"enabled":true,"mode":"tap"},"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"exit 2"}]}]}}""")
+        if (BuildConfig.DEBUG && File(dir, "far").exists()) b.command().let { // the same, on the computer
+            it[2] = "stty raw -echo; (cat \"\$HAND_MIC\" | toybox nc 127.0.0.1 7789) & (printf '%s\\n' \"$1\"; cat) | toybox nc 127.0.0.1 7788"
+            it[4] = JSONObject(it[4]).put("ears", true).toString()
+        }
+        b.environment().putAll(mapOf("PATH" to "${d.path}:/system/bin", "HAND_MIC" to mic.path, "TERM" to "xterm-256color"))
+        return b.command() to b.environment()
     }
 
     val TALK = arrayOf("-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose")
@@ -187,6 +222,8 @@ object Claude {
         @Volatile var busy = false
         @Volatile var working = false // has used a tool in this turn, so it is not only talking
         @Volatile var turn = 0
+        @Volatile var planned = 0 // how many of the phone's tools it has called for in this turn
+        @Volatile var begun = 0 // and how many of them have started
         @Volatile var began = false
         @Volatile var size = 0 // how much it is holding in mind, in tokens
         init { thread(name = "to claude") { runCatching { val w = p.outputStream; while (true) { w.write(pen.take().toByteArray()); if (pen.isEmpty()) w.flush() } } } }
@@ -198,8 +235,11 @@ object Claude {
     @Volatile private var line: Thinker? = null
     private var rest: Job? = null
 
+    /** They are about to ask something: a line to Claude is dialled already, so the question does not wait for it. */
+    fun ready() { if (on) { Door.ready(); Memory.ready() } }
+
     /** Has it up before the first words arrive. */
-    fun warm() { if (on) Hub.scope.launch(Dispatchers.IO) { runCatching { start() }; if (line == null) idle() } }
+    fun warm() { ready(); if (on && Thinker.own && App.it.hasPerm(android.Manifest.permission.RECORD_AUDIO)) OwnEars.warm(); if (on) Hub.scope.launch(Dispatchers.IO) { runCatching { start() }; if (line == null) idle() } }
 
     fun join(l: Thinker): Run { rest?.cancel(); line = l; return start() }
     fun leave(l: Thinker) {
@@ -268,8 +308,8 @@ object Claude {
             "stream_event" -> if (m.isNull("parent_tool_use_id")) {
                 val e = m.getJSONObject("event")
                 when (e.optString("type")) {
-                    "message_start" -> { r.turn++; synchronized(r.unread) { r.unread.clear() }; e.getJSONObject("message").optJSONObject("usage")?.let { u -> r.size = listOf("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens").sumOf { u.optInt(it) } }; line?.begins() }
-                    "content_block_start" -> if (e.getJSONObject("content_block").optString("type") == "tool_use") r.working = true
+                    "message_start" -> { r.turn++; r.planned = 0; r.begun = 0; synchronized(r.unread) { r.unread.clear() }; e.getJSONObject("message").optJSONObject("usage")?.let { u -> r.size = listOf("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens").sumOf { u.optInt(it) } }; line?.begins() }
+                    "content_block_start" -> e.getJSONObject("content_block").let { if (it.optString("type") == "tool_use") { r.working = true; if (it.optString("name").startsWith("mcp__hand")) r.planned++ } }
                     "content_block_delta" -> e.getJSONObject("delta").let { if (it.optString("type") == "text_delta") line?.text(it.getString("text")) }
                     "content_block_stop" -> line?.text_over()
                 }
@@ -298,8 +338,10 @@ object Claude {
             "initialize" -> reply(JSONObject().put("protocolVersion", x.getJSONObject("params").getString("protocolVersion")).put("capabilities", JSONObject().put("tools", JSONObject())).put("serverInfo", JSONObject().put("name", "hand").put("version", "1")))
             "tools/list" -> reply(JSONObject().put("tools", tools))
             "tools/call" -> {
-                val a = x.getJSONObject("params")
-                val give = { o: Out -> reply(JSONObject().put("isError", !o.ok).put("content", JSONArray().put(JSONObject().put("type", "text").put("text", o.text)).apply { o.pics.forEach { put(JSONObject().put("type", "image").put("mimeType", "image/jpeg").put("data", Base64.encodeToString(it, Base64.NO_WRAP))) } })) }
+                val a = x.getJSONObject("params"); val turn = r.turn; val mine = ++r.begun
+                // with the next step already chosen, nobody reads the screen in between
+                fun text(o: Out) = if (o.ok && o.pics.isEmpty() && r.turn == turn && r.planned > mine) o.text.substringBefore("\n\nSCREEN NOW:") else o.text
+                val give = { o: Out -> reply(JSONObject().put("isError", !o.ok).put("content", JSONArray().put(JSONObject().put("type", "text").put("text", text(o))).apply { o.pics.forEach { put(JSONObject().put("type", "image").put("mimeType", "image/jpeg").put("data", Base64.encodeToString(it, Base64.NO_WRAP))) } })) }
                 line?.step(id, a.getString("name"), a.optJSONObject("arguments") ?: JSONObject(), r.turn, give) ?: give(Out("The user has stopped this.", ok = false))
             }
             else -> reply(JSONObject())
@@ -332,10 +374,18 @@ object Claude {
 
 /**
  * The live voice when Claude does the thinking. To the rest of hand this is one voice like the others, but it is two things:
- * Claude Code, which gets every word the user says and decides everything, and Phonic, which only hears and reads out.
+ * Claude Code, which gets every word the user says and decides everything, and the ears and mouth, which only hear and read out.
  * Typed jobs with no call use Claude alone.
  */
 class Thinker(private var loud: Boolean) : Live(sees = true) {
+    companion object {
+        val can_talk get() = OwnEars.able || Cfg.phonic_key.isNotEmpty()
+        /** Whether it needs nobody else to hear and speak. */
+        val own get() = OwnEars.able && (Cfg.ears != "phonic" || Cfg.phonic_key.isEmpty())
+    }
+    private var own = Thinker.own
+    private fun listen() { val e = if (own) OwnEars.of(this) else PhonicEars(this); ears = e; e.open() }
+
     override val sure = true
     override val busy get() = run?.busy == true || talks
     override val talks get() = saying != null || queue.isNotEmpty()
@@ -353,6 +403,7 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
     private var hold = false // the user is talking
     private var deaf = false // the rest of an answer that was cut off
     private var cut = "" // for Claude: how much of it they heard
+    private var news = "" // for Claude: what the phone did without it
     private val unsaid = ArrayDeque<String>() // cut off, maybe only by a noise
 
     private var behind = ""
@@ -370,7 +421,7 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
 
     override fun open() {
         behind = Past.tell(Cfg.claude_at.toLongOrNull()?.takeIf { Cfg.claude_session.isNotEmpty() }?.plus(1) ?: 0, 40_000)
-        if (loud) ears = Ears(this).also { it.open() }
+        if (loud) listen()
         Hub.scope.launch(Dispatchers.IO) {
             synchronized(Voice) { } // until Voice knows us
             try { run = Claude.join(this@Thinker) } catch (e: IOException) { return@launch failed(e.message ?: "claude code would not start") }
@@ -384,28 +435,31 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
     @Synchronized override fun loud(on: Boolean) {
         if (loud == on) return
         loud = on
-        if (on) ears = Ears(this).also { it.open() }
+        if (on) listen()
         else { ears?.close(); ears = null; val l = listOfNotNull(saying) + queue; saying = null; queue.clear(); hold = false; l.forEach { Voice.said("$it ") }; settle() }
     }
 
     // ---- to Claude ----
 
-    override fun hear(b64: String) { ears?.hear(b64) }
+    override fun hear(pcm: ByteArray) { ears?.hear(pcm) }
+    override fun quiet() { ears?.quiet() }
     override fun stop() { hush(); Claude.stop() }
     override fun know(text: String) = false
     override fun result(id: String, name: String, out: Out) { steps.remove(id)?.invoke(out) }
 
-    @Synchronized private fun hush() { queue.clear(); unsaid.clear(); saying = null; text.setLength(0); hold = false; deaf = true }
+    @Synchronized private fun hush() { ears?.hush(); queue.clear(); unsaid.clear(); saying = null; text.setLength(0); hold = false; deaf = true }
 
     override fun say(text: String, from_ed: Boolean, pics: List<ByteArray>) {
         if (from_ed && answers(text)) return
-        val r = run ?: return failed("claude code is not running")
+        // the chat may have been cleared meanwhile, and the old one with it
+        val r = run?.takeIf { it.p.isAlive } ?: try { Claude.join(this).also { run = it } } catch (e: IOException) { return failed(e.message ?: "claude code would not start") }
         val s = StringBuilder()
         synchronized(this) {
             if (behind.isNotEmpty()) { val b = behind.trimEnd().removeSuffix("They said: $text").trim(); behind = ""; if (b.isNotEmpty()) s.append("[phone] What was said and done before this, word for word. You remember all of it. Do not greet again and do not do finished things again.\n$b\n\n") }
+            if (news.isNotEmpty()) { s.append("[phone] Done at once by the phone, without you:\n").append(news).append("\n"); news = "" }
             if (cut.isNotEmpty()) { s.append(cut).append("\n"); cut = "" }
         }
-        if (from_ed) { s.append(around()); last = text; answered = false }
+        if (from_ed) { val n = notes(text); s.append(around()).append(n()); last = text; answered = false }
         s.append(text)
         val talking = r.busy && !r.working
         if (talking) hush() // it is only talking: drop that and listen. in the middle of work it hears this before its next step
@@ -414,15 +468,30 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
         r.say(JSONObject().put("type", "user").put("message", JSONObject().put("role", "user").put("content", content)).put("priority", if (talking) "now" else "next").toString() + "\n")
     }
 
+    /** What the long memory has about this comes along by itself: looking it up would cost a whole round of thinking. */
+    private fun notes(text: String): () -> String {
+        if (Match.words(text).size < 2) return { "" }
+        val t = SystemClock.uptimeMillis()
+        val job = CompletableFuture.supplyAsync { Memory.ask(text, 3) }
+        return {
+            val l = runCatching { job.get(maxOf(1, 150 + t - SystemClock.uptimeMillis()), TimeUnit.MILLISECONDS) }.getOrDefault(emptyList()).filter { known.add(it.id) } // a slow phone does not wait: claude can still look it up
+            if (BuildConfig.DEBUG) Log.i("hand", "claude: ${l.size} notes in ${SystemClock.uptimeMillis() - t} ms")
+            if (l.isEmpty()) "" else "[phone] From your long memory, maybe useful:\n${l.joinToString("\n")}\n\n"
+        }
+    }
+    private val known = HashSet<Long>()
+
     /** Where they are, so "answer that" needs no extra step to look. Only when it is a new screen and not hand itself. */
     private fun around(): String {
         val s = HandService.it ?: return ""
         val time = java.text.SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", java.util.Locale.ENGLISH).format(java.util.Date())
         if (run?.working == true) return "[phone] $time\n"
-        val x = runCatching { s.hands.look() }.getOrNull()
-        val own = x == null || x.pkg == s.packageName || "launcher" in x.pkg
-        val t = if (own || x!!.sig.toString() == seen) "" else { seen = x.sig.toString(); "\nSCREEN NOW:\n${x.text.take(3500)}" }
-        return "[phone] $time, in ${if (own) "no app" else s.app_name(x!!.pkg)}$t\n\n"
+        s.phone.opening?.let { return "[phone] $time. $it is opening already.\n\n" }
+        // an app that is busy keeps us waiting for its answer, for seconds even
+        val x = runCatching { CompletableFuture.supplyAsync { s.hands.look() }.get(200, TimeUnit.MILLISECONDS) }.getOrNull() ?: return "[phone] $time\n\n"
+        val own = x.pkg == s.packageName || "launcher" in x.pkg
+        val t = if (own || x.sig.toString() == seen) "" else { seen = x.sig.toString(); "\nSCREEN NOW:\n${x.text.take(3500)}" }
+        return "[phone] $time, in ${if (own) "no app" else s.app_name(x.pkg)}$t\n\n"
     }
 
     /** He has finished a sentence. */
@@ -437,11 +506,13 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
         Voice.passed(working)
         if (answers(w)) return
         if (working && Match.halt(w)) { Claude.stop(); Voice.drop_step() }
+        else if (Voice.at_once(w) { say(w, true, emptyList()) }) return
         say(w, true, emptyList())
     }
 
     /** They started to talk, or something made a noise. Be quiet at once. */
     fun cut_in() {
+        ears?.hush()
         val heard = Voice.interrupted()
         synchronized(this) {
             hold = true
@@ -461,6 +532,15 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
         text.append(t)
         while (true) { val e = Match.sentence_end(text); if (e == 0) break; speak(text.substring(0, e)); text.delete(0, e) }
     }
+
+    /** The phone did it by itself. Claude hears of it with the next words. */
+    fun did(asked: String, said: String, loud: Boolean) {
+        synchronized(this) { news += "They said “$asked” -> $said\n" }
+        if (loud) aloud(said) else Hub.add('h', said)
+        settle()
+    }
+
+    override fun aloud(text: String): Boolean { synchronized(this) { speak(text) }; if (!loud) Voice.write_down(); return true }
 
     fun text_over() { synchronized(this) { if (text.isNotEmpty()) speak(text.toString()); text.setLength(0) }; if (!loud) Voice.write_down() }
 
@@ -528,13 +608,17 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
         val was = e.ready
         e.close()
         synchronized(this) { saying?.let(queue::addFirst); saying = null; hold = false }
-        if (++fails > 5 || !was && fails > 1 && code in 400..499) return Voice.give_up(this, listOf("claude", "phonic"), "phonic: ${why.ifEmpty { "error $code" }.take(160)}", if (answered) "" else last)
-        Hub.scope.launch { delay(if (was) 50 else 300L shl fails); if (!closed && loud && e === ears) ears = Ears(this@Thinker).also { it.open() } }
+        if (++fails > (if (own) 2 else 5) || !was && fails > 1 && code in 400..499) {
+            val t = why.ifEmpty { "error $code" }.take(160)
+            if (!own || Cfg.phonic_key.isEmpty()) return Voice.give_up(this, if (own) listOf("claude") else listOf("claude", "phonic"), if (own) "claude code's ears: $t" else "phonic: $t", if (answered) "" else last)
+            own = false; fails = 0; Hub.note("claude code's ears: $t. phonic listens for now.")
+        }
+        Hub.scope.launch { delay(if (was) 50 else 300L shl fails); if (!closed && loud && e === ears) listen() }
     }
 }
 
-/** Phonic with its own mind switched off. It hands over what it hears and reads out what it is given, word for word. */
-class Ears(private val up: Thinker) : Live(sees = false) {
+/** Phonic with its own mind switched off, for phones that cannot do it themselves and for other languages. It hands over what it hears and reads out what it is given, word for word. */
+class PhonicEars(private val up: Thinker) : Live(sees = false), Ears {
     private val words = StringBuffer()
     @Volatile private var mine = false // the sound coming in was asked for by us
     private var late: Job? = null
@@ -554,11 +638,12 @@ class Ears(private val up: Thinker) : Live(sees = false) {
             .put("tool_schema", JSONObject().put("type", "function").put("function", JSONObject().put("name", "pass_on").put("description", "Hands what the user said to the other mind. Call it every time the user has spoken.").put("strict", true)
                 .put("parameters", JSONObject().put("type", "object").put("properties", JSONObject()).put("required", JSONArray()).put("additionalProperties", false))))))
 
-    override fun hear(b64: String) = send(JSONObject().put("type", "audio_chunk").put("audio", b64))
+    override fun hear(pcm: ByteArray) = send(JSONObject().put("type", "audio_chunk").put("audio", Base64.encodeToString(pcm, Base64.NO_WRAP)))
+    override fun quiet() = Unit
     override fun say(text: String, from_ed: Boolean, pics: List<ByteArray>) = Unit
     override fun result(id: String, name: String, out: Out) = Unit
 
-    fun read_out(t: String) { mine = true; gap = " "; asked_at = SystemClock.uptimeMillis(); bytes = 0; send(JSONObject().put("type", "say").put("text", t)) }
+    override fun read_out(t: String) { mine = true; gap = " "; asked_at = SystemClock.uptimeMillis(); bytes = 0; send(JSONObject().put("type", "say").put("text", t)) }
 
     private fun whole() = words.trimEnd().lastOrNull() in listOf('.', '?', '!')
     private fun hand_over() { late?.cancel(); done = false; val w = words.toString(); words.setLength(0); up.pass(w) }
@@ -567,7 +652,7 @@ class Ears(private val up: Thinker) : Live(sees = false) {
         if (BuildConfig.DEBUG && m.optString("type") !in listOf("audio_chunk", "input_text")) Log.i("hand", "voice: < ${m.toString().take(170)}")
         when (m.optString("type")) {
             "ready_to_start_conversation" -> { ready = true; up.ears_ready() }
-            "user_started_speaking" -> { late?.cancel(); done = false; mine = false; up.cut_in() }
+            "user_started_speaking" -> { late?.cancel(); done = false; mine = false; Claude.ready(); up.cut_in() }
             "input_text" -> { Voice.heard(m.optString("text") + " "); words.append(m.optString("text")).append(' '); if (done && whole()) hand_over() }
             // the last word may come up to half a second after this. it is there once the sentence has its full stop
             "user_finished_speaking" -> { done = true; if (whole()) hand_over() else { late?.cancel(); late = Hub.scope.launch { delay(700); hand_over() } } }
@@ -590,6 +675,18 @@ private object Door {
     }
     val url get() = "http://hand:$word@127.0.0.1:${door.localPort}"
 
+    // Claude Code hangs up after ten quiet seconds, so most questions start with dialling. This has one line dialled before it asks.
+    private const val HOME = "api.anthropic.com"
+    private var spare: Socket? = null
+    private var since = 0L
+
+    fun ready() { if (take(false) == null) thread(isDaemon = true) { runCatching { val s = dial(HOME, 443); synchronized(this) { spare?.close(); spare = s; since = SystemClock.uptimeMillis() } } } }
+
+    /** The far side drops a silent line after fifteen seconds. */
+    @Synchronized private fun take(out: Boolean): Socket? = spare?.takeIf { SystemClock.uptimeMillis() - since < 12_000 }.also { if (out) spare = null }
+
+    private fun dial(host: String, port: Int) = Socket().apply { try { connect(InetSocketAddress(host, port), 10_000); tcpNoDelay = true } catch (e: IOException) { close(); throw e } }
+
     private fun let_in(s: Socket) {
         s.soTimeout = 15_000
         val i = s.getInputStream(); val o = s.getOutputStream()
@@ -599,10 +696,9 @@ private object Door {
         val pass = "Basic " + Base64.encodeToString("hand:$word".toByteArray(), Base64.NO_WRAP)
         if (head.lines().none { it.startsWith("proxy-authorization:", true) && it.substringAfter(':').trim() == pass }) return no("407 Who are you")
         val (host, port) = Regex("^CONNECT \\[?([^\\s\\]]+)]?:(\\d+) ").find(head)?.destructured ?: return no("405 Only sealed lines")
-        val far = Socket()
-        try { far.connect(InetSocketAddress(host, port.toInt()), 10_000) } catch (e: IOException) { far.close(); return no("502 Not reachable") }
+        val far = (if (host == HOME) take(true) else null) ?: try { dial(host, port.toInt()) } catch (e: IOException) { return no("502 Not reachable") }
         far.use {
-            s.soTimeout = 0; s.tcpNoDelay = true; far.tcpNoDelay = true
+            s.soTimeout = 0; s.tcpNoDelay = true
             o.write("HTTP/1.1 200 OK\r\n\r\n".toByteArray())
             thread(isDaemon = true) { runCatching { i.copyTo(far.getOutputStream()) }; runCatching { far.shutdownOutput() } }
             runCatching { far.getInputStream().copyTo(o) }

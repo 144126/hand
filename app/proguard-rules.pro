@@ -1,3 +1,5 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+-keep class me.red9.hand.Native { *; }
+-keep interface me.red9.hand.Native$Sink { *; }

@@ -128,6 +128,11 @@ object Ui {
     fun sends(f: EditText, go: () -> Unit) {
         f.imeOptions = EditorInfo.IME_ACTION_SEND
         f.setRawInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        f.addTextChangedListener(object : android.text.TextWatcher { // the first letters mean a question is coming
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, n: Int) { if (n > 0) Claude.ready() }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, n: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
         f.setOnEditorActionListener { _, a, e -> if (a == EditorInfo.IME_ACTION_SEND || e?.action == KeyEvent.ACTION_DOWN) { go(); true } else e != null }
     }
 

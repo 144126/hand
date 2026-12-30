@@ -33,21 +33,28 @@ class Hands(private val s: HandService, private val eyes: Eyes) {
         return if (seen.sig == before) look(fresh = true) else settle(SystemClock.uptimeMillis())
     }
 
-    /** Waits for an app to really be in front, however slowly it starts, then for it to settle. */
-    suspend fun arrive(target: String?, before: String, since: Long, most: Long = 8000): Screen {
+    /** Waits for an app to really be in front, however slowly it starts. */
+    suspend fun there(target: String?, before: String, since: Long, most: Long = 8000) {
         while (true) {
             val now = s.top_root()?.packageName?.toString()
             val spent = SystemClock.uptimeMillis() - since
             if (now != null && now == target && (now != before || s.last_window >= since || spent > 900)) break
             if (now != null && now != before && now != target && spent > (if (target == null) 60 else 2500)) break // something else came up first, like a chooser
             if (spent > most) break
-            delay(40)
+            delay(20)
         }
-        return settle(since)
+        if (BuildConfig.DEBUG) android.util.Log.i("hand", "hands: there after ${SystemClock.uptimeMillis() - since} ms")
     }
 
-    /** Waits until the app stops changing, then reads. Fast when nothing happens, patient when a page opens. */
-    suspend fun settle(since: Long): Screen {
+    suspend fun arrive(target: String?, before: String, since: Long, most: Long = 8000): Screen { there(target, before, since, most); return settle(since) }
+
+    /**
+     * Waits until the app stops changing, then reads. Fast when nothing happens, patient when a page opens.
+     * Some apps never go quiet: there it is enough that three looks in a row show the same, as long as it is not [old].
+     */
+    suspend fun settle(since: Long, old: Int = 0): Screen {
+        val from = SystemClock.uptimeMillis()
+        var same = 0; var next = from + 60
         while (true) {
             val now = SystemClock.uptimeMillis()
             val spent = now - since
@@ -57,11 +64,18 @@ class Hands(private val s: HandService, private val eyes: Eyes) {
             if (moved && quiet >= (if (opened) 200 else 110)) break
             if (!moved && spent >= 380) break
             if (spent >= (if (opened) 2500 else 1000)) break // videos and animations never go quiet
-            delay(20)
+            if (moved && now >= next) {
+                val was = seen.sig; val scr = look()
+                same = if (scr.sig == was && scr.sig != old && scr.named >= 3 && !scr.loading) same + 1 else 0
+                if (same == 2) break
+                next = SystemClock.uptimeMillis() + 60
+            }
+            delay(15)
         }
+        val calm = SystemClock.uptimeMillis()
         var scr = look()
-        var tries = 0
-        while (tries++ < 6 && (scr.named < 3 || scr.loading && scr.named < 8)) { delay(350); scr = look() }
+        while ((scr.named < 3 || scr.loading && scr.named < 8) && SystemClock.uptimeMillis() - calm < 2100) { delay(100); scr = look() }
+        if (BuildConfig.DEBUG) android.util.Log.i("hand", "hands: calm after ${calm - from} ms, read after ${SystemClock.uptimeMillis() - from} ms")
         return scr
     }
 

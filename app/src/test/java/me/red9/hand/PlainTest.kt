@@ -54,6 +54,53 @@ class PlainTest {
 
     @Test fun words_that_say_something() = assertEquals(setOf("sister", "zoë", "café", "5", "000", "東京", "½"), Match.words("What is my sister, Zoë, at the CAFÉ: ₦5,000 → 東京 ½?"))
 
+    /** The bytes Claude Code 2.1.358 really wrote, from its start to the first words. */
+    @Test fun words_are_read_off_the_hidden_terminal() {
+        val e = "\u001b["; val g = Glass()
+        g.feed("[Screen Reader Mode: on via flag]\r\n\u001b7${e}r\u001b8${e}?25h${e}?2004h${e}?2031h${e}?1004h${e}>0q${e}?u${e}c"); assertNull(g.prompt())
+        g.feed("Claude Code v2.1.358\r\nmanual mode on\r\neffort: low · /effort\r\n$${e}2G"); assertEquals("", g.prompt()); assertFalse(g.has("● REC"))
+        g.feed("\u001b(B\u000f${e}?2004h${e}2K${e}G● REC · tap to send\r\n$${e}2G"); assertTrue(g.has("● REC")); assertEquals("", g.prompt())
+        g.feed("${e}2G\u00a0 Open${e}8G"); g.feed("${e}8G settings$e"); g.feed("17G${e}17G and${e}21G"); assertEquals("Open settings and", g.prompt())
+        g.feed("${e}8G it now.${e}K"); assertEquals("Open it now.", g.prompt())
+        g.feed("\u001b(B\u000f${e}?2004h${e}2K${e}1A${e}2K${e}G$${e}2G"); assertEquals("", g.prompt()); assertFalse(g.has("● REC"))
+    }
+
+    @Test fun our_own_voice_is_not_the_user() {
+        val said = "You have about 4.8 gigabytes free. Do you want me to clear the cache?"
+        assertTrue(Match.echo("Do you want me to", said)); assertTrue(Match.echo("you have about 4.8 gigabites free", said))
+        assertFalse(Match.echo("yes please do", said)); assertFalse(Match.echo("", said)); assertFalse(Match.echo("clear it all", said))
+    }
+
+    @Test fun a_line_is_a_number_or_words() {
+        for (v in listOf<Any>(5, "5", "[5]", "line 5", 5.0)) assertEquals(5, Match.line(v))
+        for (v in listOf<Any?>("Display 5G", "5G", "Wi-Fi", "", null)) assertNull("$v", Match.line(v))
+        val l = listOf("Display", "Display size and text", "Dark theme · Will turn on when Bedtime starts", "Send", "Send later", "Resend")
+        assertEquals(listOf(0), Match.named("display", l)); assertEquals(listOf(2), Match.named("“Dark theme”", l)); assertEquals(listOf(3), Match.named("Send", l))
+        assertEquals(listOf(1), Match.named("size and", l)); assertEquals(emptyList<Int>(), Match.named("Delete", l)); assertEquals(listOf(0, 1), Match.named("OK", listOf("OK", "ok", "book")))
+    }
+
+    @Test fun small_things_need_no_thinking() {
+        fun a(t: String) = Match.at_once(t) { listOf("Spotify", "Maps", "Clock") }
+        for ((t, want) in listOf("Hey, turn on the torch, please." to ("torch" to "on"), "switch the flashlight off" to ("torch" to "off"), "Set the volume to 40%" to ("volume" to "40"), "louder" to ("volume" to "up"), "full brightness" to ("brightness" to "100"),
+            "set a timer for 10 minutes" to ("timer" to "10 minutes"), "wake me up at 7:30 am" to ("alarm" to "7:30 am"), "open Spotify" to ("open" to "Spotify"), "Open wifi settings." to ("open" to "wifi settings"), "What's the battery at?" to ("battery" to ""))) assertEquals(t, want, a(t))
+        // anything more, or anything unsure, needs a mind
+        for (t in listOf("turn on the torch and call mum", "set an alarm for 7:30", "open Spotify and play jazz", "open the last photo", "set the volume to 900", "don't turn on the torch", "play some jazz", "what time is it in Tokyo", "stop", "call mum")) assertNull(t, a(t))
+    }
+
+    @Test fun the_first_app_opens_while_the_rest_is_still_said() {
+        val apps = { listOf("WhatsApp", "Clock", "Phone", "YouTube", "YouTube Music") }
+        for ((t, app) in listOf("Open WhatsApp and tell mum I'm late" to "WhatsApp", "hey hand, can you open the clock app, then delete my alarm" to "Clock", "open settings and tell me how much storage is left" to "settings",
+            "open display settings and " to "display settings", "open YouTube Music to play something" to "YouTube Music")) assertEquals(t, app, Match.first_app(t, apps))
+        for (t in listOf("open whatsapp", "open whatsapp an", "don't open whatsapp and wait", "open the door and leave", "tell mum to open whatsapp and call me", "open youtube or whatsapp and wait", "")) assertNull(t, Match.first_app(t, apps))
+    }
+
+    @Test fun a_price_on_a_button_means_money() {
+        for (l in listOf("$20", "₦5,000", "Get $4.99", "4.99 €", "$9.99/month", "red PAY $20 button")) assertEquals(l, 'm', Match.risk("button", l, "open the shop"))
+        for (l in listOf("the big green button in the middle at the bottom of the shop page that says pay", "green $4.99 button with a coin on it")) assertEquals(l, 'm', Match.risk("button", l, "open the shop", true))
+        assertNull(Match.risk("button", "picture of shoes, $20", "", true)); assertNull(Match.risk("button", "play button", "", true))
+        assertNull(Match.risk("item", "$20", "")); assertNull(Match.risk("text", "$20", "")); assertNull(Match.risk("button", "20", ""))
+    }
+
     @Test fun links_are_not_apps() {
         for (l in listOf("https://bbc.com/news", "bbc.com", "docs.google.com/x", "tel:123", "market://details?id=a")) assertTrue(l, Match.is_link(l))
         for (l in listOf("whatsapp", "google maps", "wifi settings", "x")) assertFalse(l, Match.is_link(l))
