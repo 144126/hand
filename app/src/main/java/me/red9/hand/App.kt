@@ -195,12 +195,16 @@ object Hub {
     /** True if this text answered an open question. */
     fun answer(text: String): Boolean = ask.value?.answer?.complete(text) == true
 
+    /** A question is open and the hands are at work this very moment: then it is hand that touches our own buttons, and it can never answer for him. */
+    val self get() = ask.value != null && HandService.it?.hands?.busy?.isLocked == true
+
     /** Everything Ed types ends up here, from the app or the floating button. */
     fun typed(text: String, extra: String = "") {
         val t = text.trim()
         val has_file = synchronized(attached) { attached.any { !it.told } }
         if (t.isEmpty() && !has_file) return
-        ed_at = System.currentTimeMillis()
+        if (self) return
+        ed_at = System.currentTimeMillis(); Link.here()
         if (t.isNotEmpty()) add('e', t)
         when {
             Cfg.helper && answer(t) -> Unit

@@ -16,6 +16,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Base64
 import android.webkit.MimeTypeMap
@@ -114,6 +115,7 @@ object Link {
     val code = MutableStateFlow("")
     private val http by lazy { Hub.http.newBuilder().pingInterval(40, TimeUnit.SECONDS).build() } // only while a line is open
     private var ws: WebSocket? = null
+    private var dialed_at = 0L
     @Volatile private var seal: Seal? = null
     private var tries = 0
     private var again: Job? = null
@@ -135,14 +137,19 @@ object Link {
     @Synchronized fun dial() {
         val s = seal ?: return
         if (ws != null || HandService.it == null) return
-        again?.cancel()
+        again?.cancel(); dialed_at = SystemClock.elapsedRealtime()
         ws = http.newWebSocket(Request.Builder().url("${Cfg.link_at}/${s.room}?as=phone").build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) { tries = 0; if (Cfg.push.isNotEmpty()) webSocket.send("push https://fcm.googleapis.com/fcm/send/${Cfg.push}") }
-            override fun onMessage(webSocket: WebSocket, text: String) { if (text == "alone") rest(60_000) else if (text == "company") rest(10 * 60_000) }
+            override fun onMessage(webSocket: WebSocket, text: String) { if (text == "alone") { stay(62_000); rest(60_000) } else if (text == "company") rest(10 * 60_000) }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) { rest(10 * 60_000); came(s, bytes.toByteArray()) { webSocket.send(it.toByteString()) } }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); lost(webSocket) }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { if (BuildConfig.DEBUG) android.util.Log.i("hand", "link: lost, $t"); lost(webSocket) }
         })
+    }
+    /** The relay only has us called when it cannot reach us. So a line we still think is open is dead, unless it is brand new. */
+    @Synchronized private fun called() {
+        if (ws != null && SystemClock.elapsedRealtime() - dialed_at > 5000) { val w = ws; ws = null; w?.cancel() }
+        dial()
     }
     @Synchronized private fun rest(ms: Long) { rest?.cancel(); if (!stays) rest = Hub.scope.launch { delay(ms); synchronized(Link) { val w = ws; ws = null; w?.close(1000, "asleep") } } }
     @Synchronized private fun lost(w: WebSocket) {
@@ -175,7 +182,7 @@ object Link {
             if (BuildConfig.DEBUG) android.util.Log.i("hand", "link: ${i.action?.substringAfterLast('.')} ${i.getStringExtra("error").orEmpty()}")
             if (Cfg.link.isEmpty()) return
             if (i.action!!.endsWith("REGISTRATION")) ask_push() // the old address is no good any more
-            else { stay(30_000); Hub.scope.launch { for (n in 1..50) { if (HandService.it != null) break; delay(100) }; dial() } }
+            else { stay(30_000); Hub.scope.launch { for (n in 1..50) { if (HandService.it != null) break; delay(100) }; called() } }
         }
     }
     private fun stay(ms: Long) = App.it.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hand:link").acquire(ms)
@@ -318,7 +325,7 @@ object Link {
     private val jobs = object : LinkedHashMap<String, Task>() { override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Task>) = size > 20 }
 
     private fun run(id: String, text: String, files: List<String>) {
-        val j = Task(text.take(80)); synchronized(jobs) { jobs[id] = j }
+        val j = Task(text.take(80)); synchronized(jobs) { jobs[id] = j }; running = true
         Hub.add('s', "a job from your computer")
         for (p in files) { val f = File(p); synchronized(Hub.attached) { Hub.attached += Attachment(f.name, p, if (f.extension.lowercase() in listOf("jpg", "jpeg", "png", "webp", "heic", "gif")) runCatching { Pics.shrink(f.readBytes()) }.getOrNull() else null) } }
         Hub.typed(text, "\n[This came from their computer, and they do not see the phone. When it is over, always say in one or two short sentences what you did and what came of it, or what is in the way. Give the answer or the path if they asked for one.]")
@@ -341,6 +348,7 @@ object Link {
             }
         }
     }
-    /** The job in hand came from a computer. Then deleting always needs a yes on the phone, whatever the job says. */
-    val running get() = synchronized(jobs) { jobs.values.lastOrNull()?.state in listOf("working", "asks", "waits") }
+    /** What is being done was asked for by a computer, and nobody at the phone has asked for anything since. Then deleting needs a yes on the phone, whatever the job says. */
+    @Volatile var running = false
+    fun here() { if (synchronized(jobs) { jobs.values.all { it.over } }) running = false }
 }

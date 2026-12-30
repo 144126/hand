@@ -10,6 +10,11 @@ import org.junit.Test
 class PlainTest {
     private val apps = listOf("WhatsApp", "WhatsApp Business", "YouTube", "YouTube Music", "Settings", "Calculator", "X", "Phone", "Photos", "Gmail", "Google Maps")
 
+    @Test fun other() {
+        assertTrue(Match.other("Move to Trash", "Memory Directory Cleanup, 14h · ED · C2"))
+        for ((w, l) in listOf("Move to Trash" to "Move 1 file to Trash", "link-test (1).bin file" to "link-test (1).bin · 6.00 MB", "all clear" to "all clear", "send button" to "Send", "the first button" to "Play", "" to "Play", "7" to "7", "settings icon" to "Setting")) assertFalse("$w / $l", Match.other(w, l))
+    }
+
     @Test fun spoken_app_names_find_the_right_app() {
         for ((q, want) in listOf("whatsapp" to "WhatsApp", "whats app" to "WhatsApp", "watsapp" to "WhatsApp", "you tube" to "YouTube", "youtube music" to "YouTube Music", "the settings app" to "Settings", "maps" to "Google Maps", "x" to "X", "calculater" to "Calculator", "phone" to "Phone"))
             assertEquals(q, want, Match.best(q, apps))
@@ -144,6 +149,8 @@ class PlainTest {
         assertEquals('m', Match.risk("button", "Transfer", "send tunde 5k"))
         assertEquals('d', Match.risk("button", "Delete chat", "tidy up my phone"))
         assertNull(Match.risk("button", "Delete", "delete the last photo"))
+        for (l in listOf("Move to Trash", "Move 1 file to Trash", "Move to bin", "Empty trash")) { assertEquals(l, 'd', Match.risk("button", l, "")); assertNull(l, Match.risk("button", l, "delete that file")) }
+        assertNull(Match.risk("button", "Trash", "")); assertNull(Match.risk("button", "Move to folder", ""))
         assertNull(Match.risk("button", "Send", "text mum hi"))
         assertNull(Match.risk("text", "Pay now", "x"))
         assertNull(Match.risk("button", "Play", "x")); assertNull(Match.risk("item", "Display", "x"))
@@ -157,7 +164,7 @@ class PlainTest {
 
     @Test fun a_promise_is_not_a_result() {
         for (t in listOf("Font size is maxed out, now let me grab the Android version.", "Let me look those up real quick.", "alright... one sec...")) assertTrue(t, Match.midway(t))
-        for (t in listOf("Dark theme is on and the font is at its biggest.", "I'll be honest, that did not work. The page is blocked.", "You have 4 gigabytes left.")) assertFalse(t, Match.midway(t))
+        for (t in listOf("Dark theme is on and the font is at its biggest.", "I'll be honest, that did not work. The page is blocked.", "You have 4 gigabytes left.", "It is sent. Let me know if you need anything else.")) assertFalse(t, Match.midway(t))
     }
 
     @Test fun waiting_grows_from_eager_to_very_patient() {

@@ -250,7 +250,7 @@ class Orb(private val s: HandService) {
         drop(card); card = null
         if (a == null) return
         val born = SystemClock.uptimeMillis()
-        fun say(t: String) { if (SystemClock.uptimeMillis() - born < 500) return; drop(card); card = null; Hub.typed(t) } // a tap meant for the app under it must not count as an answer
+        fun say(t: String) { if (SystemClock.uptimeMillis() - born < 500 || Hub.self) return; drop(card); card = null; Hub.typed(t) } // a tap meant for the app under it must not count as an answer
         val go = if (a.yes_no) Ui.row(s, Ui.button(s, "no", false) { say("no") }.at(0, weight = 1f), Ui.button(s, "yes") { say("yes") }.at(0, weight = 1f, start = 8))
         else Ui.row(s, Ui.button(s, "stop job", false) { Hub.stop() }.at(0, weight = 1f), Ui.button(s, "answer") { open_bar() }.at(0, weight = 1f, start = 8))
         val box = Ui.column(s, Ui.text(s, a.text, 18, bold = true).apply { maxLines = 8 }, go.at(top = 16)).apply { background = Ui.round(s, Ui.INK, Ui.PANEL, Ui.EDGE); val p = dp(s, 18); setPadding(p, p, p, p) }

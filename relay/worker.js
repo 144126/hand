@@ -15,12 +15,12 @@ async function wake(address, jwk) {
 	const sign = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(head));
 	const raw = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 	const k = b64(new Uint8Array([4, ...raw(jwk.x), ...raw(jwk.y)]));
-	return fetch(address, { method: 'POST', headers: { TTL: '60', Urgency: 'high', 'Content-Length': '0', Authorization: `vapid t=${head}.${b64(sign)}, k=${k}` } });
+	return fetch(address, { method: 'POST', headers: { TTL: '180', Urgency: 'high', 'Content-Length': '0', Authorization: `vapid t=${head}.${b64(sign)}, k=${k}` } });
 }
 
 export class Room extends DurableObject {
 	async fetch(req) {
-		const as = new URL(req.url).searchParams.get('as') === 'phone' ? 'phone' : 'computer';
+		const q = new URL(req.url).searchParams, as = q.get('as') === 'phone' ? 'phone' : 'computer';
 		const there = this.ctx.getWebSockets(as);
 		if (as === 'phone') for (const old of there) old.close(4000, 'a newer line is open');
 		else if (there.length >= 16) return new Response('too many computers', { status: 429 });
@@ -28,8 +28,8 @@ export class Room extends DurableObject {
 		this.ctx.acceptWebSocket(ours, [as]);
 		const others = this.ctx.getWebSockets(as === 'phone' ? 'computer' : 'phone');
 		if (as === 'phone') { ours.send(others.length ? 'company' : 'alone'); this.tell(others, 'here'); }
-		else if (others.length) { ours.send('here'); this.tell(others, 'company'); }
-		else {
+		else if (others.length && !q.has('again')) { ours.send('here'); this.tell(others, 'company'); }
+		else { // again: the phone seems to be here, but its line is dead
 			const address = await this.ctx.storage.get('push');
 			const r = address && (await wake(address, JSON.parse(this.env.VAPID)).catch((e) => ({ status: String(e) })));
 			ours.send(r?.ok ? 'waking' : r ? `asleep ${r.status}` : 'away');

@@ -56,6 +56,8 @@ func run(do string, a []string) error {
 	if s, err := os.Stderr.Stat(); err == nil && s.Mode()&os.ModeCharDevice != 0 { say = func(t string) { fmt.Fprintf(os.Stderr, "\r\033[K%s", t) }; defer fmt.Fprint(os.Stderr, "\r\033[K") }
 	secs := 110 // most agents give a command two minutes
 	if n, err := strconv.Atoi(os.Getenv("HAND_WAIT")); err == nil && n > 0 { secs = n }
+	until := time.Now().Add(time.Duration(secs) * time.Second)
+	p.note, p.wake = say, time.Duration(max(secs-10, 20))*time.Second
 	show := func(o outcome) error {
 		say("")
 		if o.err != nil { return o.err }
@@ -66,7 +68,7 @@ func run(do string, a []string) error {
 	switch do {
 	case "wait":
 		if p.l.Job == "" { return fmt.Errorf("there was no job yet") }
-		return show(p.follow(p.l.Job, nil, time.Now().Add(time.Duration(secs)*time.Second), say))
+		return show(p.follow(p.l.Job, nil, until, say))
 	case "stop":
 		if _, err := p.one(message{"op": "stop"}, nil, 20*time.Second); err != nil { return err }
 		fmt.Println("Stopped.")
@@ -95,7 +97,7 @@ func run(do string, a []string) error {
 		for _, f := range a { if _, err := os.Stat(f); err != nil { return fmt.Errorf("no file at %s. put the whole job in quotes, and only files after it", f) } }
 		id, c, err := p.start(do, a, say)
 		if err != nil { say(""); return err }
-		return show(p.follow(id, c, time.Now().Add(time.Duration(secs)*time.Second), say))
+		return show(p.follow(id, c, until, say))
 	}
 	return nil
 }

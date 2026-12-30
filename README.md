@@ -55,8 +55,8 @@ So a model only has to say `tap(3)`. Every tool answers with what happened, the 
 | `Loops.kt` | jobs that repeat, kept by Android's alarms |
 | `Skills.kt` | the skills, in the folder shape Claude Code reads |
 | `Link.kt` | the line to a linked computer |
-| `computer/hand.mjs` | the other end of that line: an MCP server, one file, needs only node |
-| `relay/` | the small Cloudflare worker the two meet at |
+| `computer/` | the other end of that line: the program `hand`, a command and an MCP server in one, Go with nothing added |
+| `relay/` | the small Cloudflare worker the two meet at. It also serves the program; `relay/publish` builds it for every system and puts both live |
 | `Memory.kt`, `Near.kt`, `Leaf.kt` | long memory: the notes in SQLite, what they mean in a flat file of 804 bytes a note, and the 17 MB model that works the meaning out |
 | `Voice.kt` | the call and the job: microphone, speaker, Phonic and Gemini, one step after another |
 | `Claude.kt` | Claude Code on the phone: getting it, signing in, running it, and the live voice made of it and its ears |
@@ -101,7 +101,12 @@ It signs in on Claude's own page in your browser; the sign-in is kept by Claude 
 
 **Skills.** Each is a `SKILL.md` in a folder. Claude Code gets the folder as a plugin, which costs almost no extra tokens; its settings folder would bring some twenty other skills along. Phonic and Gemini see the names and read one with the `skill` tool.
 
-**The link to a computer.** The phone keeps one WebSocket open to `hand.red9.me`. The code from settings is a 256-bit key: both ends seal every message with AES-256-GCM, and the room they meet in is a hash of the key. So the relay sees sizes and times, nothing else, and it stores nothing. Messages older than five minutes are refused, and the same one is done only once. Whoever has the code can use the phone, with one limit: paying and deleting still need a yes on the phone itself, and while such a question is open no job is taken from a computer.
+**The link to a computer.** Everything a job needs is in one small Go program, `hand`: `hand "what to do"` in a terminal, or `hand mcp` for AI apps without one. Any agent that can run a command can use it, whichever brain hand has: a job goes in as typed words and its end is read off the call, so Claude, Phonic, Gemini and whatever comes later need nothing of their own.
+
+- *The way there.* The computer calls the phone straight over the wifi (port 4263) and, 200 ms later, through the relay at `hand.red9.me`. The first to answer is used. The phone keeps no line open: the relay wakes it with an empty push from Google, and it hangs up a minute after the last computer has left. A phone without Google services has to keep the line open.
+- *Linking.* The code from settings has 12 letters and lives ten minutes, for one computer. It proves both ends to each other while they agree on a 256-bit key (X25519 and HMAC). `hand link` also writes a short skill for the agents on that computer.
+- *What the relay sees.* Sizes and times. Every message is sealed with AES-256-GCM before it leaves, messages older than five minutes are refused, and the same one is done only once.
+- *What a computer cannot do.* Paying always needs a yes on the phone. So does deleting when a computer asked for it, also with the guard turned off, and while such a question is open no job is taken from a computer.
 
 **Phonic or Gemini, the same hand.** Both get the same tools, the same rules and the same talk so far, so they can be swapped in the middle of a call. What one of them lacks, the phone makes up for:
 

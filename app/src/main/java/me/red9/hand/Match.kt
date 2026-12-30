@@ -80,7 +80,7 @@ object Match {
 
     /** Shops write only the price on the button that pays. */
     private val PRICE = Regex("(from|only|for|get)?\\s*([$€£₦¥₹]\\s*\\d[\\d.,]*|\\d[\\d.,]*\\s*([$€£₦¥₹]|usd|eur|gbp|ngn|naira|dollars?))\\s*(/.*)?", RegexOption.IGNORE_CASE)
-    private val GONE = Regex("\\b(delete|erase|uninstall|remove|wipe|reset|clear (all|data|storage|history)|log ?out|sign ?out|deactivate|close account)\\b", RegexOption.IGNORE_CASE)
+    private val GONE = Regex("\\b(delete|erase|uninstall|remove|wipe|reset|clear (all|data|storage|history)|log ?out|sign ?out|deactivate|close account|move\\b.{0,20} to (the )?(trash|bin)|empty (the )?(recycle )?(trash|bin))\\b", RegexOption.IGNORE_CASE)
 
     /**
      * Should Ed be asked before this tap? 'm' money, 'd' losing something, null for no.
@@ -90,7 +90,7 @@ object Match {
     fun risk(kind: String, label: String, task: String, seen: Boolean = false): Char? {
         if (kind in STILL || kind == "field" || label.length > 60 && !seen) return null
         if (MONEY.containsMatchIn(label) || kind != "item" && PRICE.matches(label.trim()) || seen && PRICE.containsMatchIn(label) && "button" in label.lowercase()) return 'm'
-        if (GONE.containsMatchIn(label) && !Regex("\\b(delet|eras|uninstall|remov|wip|reset|clear|log ?out|sign ?out|deactivat|clos|unsubscrib|clean|get rid)", RegexOption.IGNORE_CASE).containsMatchIn(task)) return 'd'
+        if (GONE.containsMatchIn(label) && !Regex("\\b(delet|eras|uninstall|remov|wip|reset|clear|log ?out|sign ?out|deactivat|clos|unsubscrib|clean|get rid|trash|bin\\b|throw|empty)", RegexOption.IGNORE_CASE).containsMatchIn(task)) return 'd'
         return null
     }
 
@@ -130,7 +130,15 @@ object Match {
     fun newer_live(model: String) = (Regex("gemini-(\\d+(?:\\.\\d+)?)-live").find(model)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0) >= 3.8
 
     /** It promised another step ("let me…") instead of saying how it went. */
-    fun midway(t: String) = Regex("\\b(let me|let's|i'll|i will|now i|one sec|one moment|hold on|hang on|going to|gonna|next|checking|looking)\\b[^.!?]*[.!?…]*\\s*$", RegexOption.IGNORE_CASE).containsMatchIn(t.trim().takeLast(160))
+    fun midway(t: String) = Regex("\\b(let me(?! know)|let's|i'll|i will|now i|one sec|one moment|hold on|hang on|going to|gonna|next|checking|looking)\\b[^.!?]*[.!?…]*\\s*$", RegexOption.IGNORE_CASE).containsMatchIn(t.trim().takeLast(160))
+
+    /** It says what it is about to tap, but the line with that number is something else: a number from an older screen. */
+    fun other(what: String, label: String): Boolean {
+        fun words(t: String) = WORD.findAll(t.lowercase()).map { it.value }.filter { it.length > 1 && it !in PLAIN }.toList()
+        val w = words(what); val l = words(label)
+        return w.isNotEmpty() && l.isNotEmpty() && w.none { a -> l.any { b -> a.startsWith(b.take(4)) && b.startsWith(a.take(4)) } }
+    }
+    private val PLAIN = "the an to of in on at for and or button icon key link tab menu item row field option box list first second next more".split(' ').toSet()
 
     /** Are these words on the screen, as whole words and not on a button that is still greyed out? */
     fun shows(screen: String, words: String): Boolean {

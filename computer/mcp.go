@@ -50,6 +50,7 @@ func serve(p *phone) {
 		case "job":
 			c := make(chan outcome, 1); last = c; now = "working"
 			note := func(s string) { mu.Lock(); now = s; mu.Unlock() }
+			p.note, p.wake = note, 3*time.Minute
 			go func() { id, r, err := p.start(a.Job, a.Files, note); if err != nil { c <- outcome{err: err}; return }; c <- p.follow(id, r, time.Now().Add(6*time.Hour), note) }()
 			return wait(c)
 		case "wait":

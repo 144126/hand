@@ -391,7 +391,7 @@ object Voice {
         if (t.isBlank() && ed_line.isEmpty()) return
         if (typed_line.isNotEmpty() && t.trim().startsWith(typed_line)) { typed_line = ""; return } // phonic reads typed words back to us; they are in the chat already
         if (my_line.isNotEmpty()) write_down()
-        Hub.ed_at = System.currentTimeMillis(); halted = false
+        Hub.ed_at = System.currentTimeMillis(); halted = false; Link.here()
         if (ed_line.isEmpty()) ed_from = System.currentTimeMillis()
         ed_line.append(t)
     }
@@ -507,14 +507,14 @@ Then say in under 100 words what else is on the screen, and copy out any writing
         if (live?.sure == true) return
         dog = Hub.scope.launch {
             moved_at = SystemClock.uptimeMillis()
-            while (on && left == 0 && Hub.task.value.isNotEmpty()) {
+            while (on && left == 0 && (Hub.task.value.isNotEmpty() || owes)) {
                 delay(500)
                 if (phase == Call.SPEAKING) moved_at = SystemClock.uptimeMillis()
                 val still = SystemClock.uptimeMillis() - moved_at
                 if (still < if (spoke) 3000 else 8000) continue
                 if (parked) return@launch finish()
                 if (Hub.ask.value != null && spoke) return@launch // it asked him something; his answer moves it on
-                if (++pokes > 2 || spoke && !cut_off && !Match.midway(after.toString())) return@launch finish()
+                if (++pokes > 2 || spoke && !cut_off && !Match.midway(after.toString())) { owed_at = -60_000L; return@launch finish() }
                 if (BuildConfig.DEBUG) Log.i("hand", "voice: nudge $pokes")
                 live?.say("${if (missed.isEmpty()) "" else "$missed\n\n"}[phone] Their words so far: “${goal()}”. If they changed the job or said stop, follow that. If it is not finished, do the next step now. If it is finished, call finished(), or tell them what they asked to know.", false, emptyList())
                 missed = ""; cut_off = false; spoke = false; after.setLength(0); moved_at = SystemClock.uptimeMillis()
@@ -648,7 +648,7 @@ Then say in under 100 words what else is on the screen, and copy out any writing
     @Volatile private var owed_at = -60_000L
 
     private fun hand_over(text: String) {
-        idle?.cancel(); spoke = false; owed_at = SystemClock.elapsedRealtime()
+        idle?.cancel(); spoke = false; pokes = 0; after.setLength(0); owed_at = SystemClock.elapsedRealtime()
         typed_line = if (live is Phonic) text.trim() else ""
         val pics = ArrayList<ByteArray>(); val names = ArrayList<String>()
         synchronized(Hub.attached) { Hub.attached.filter { !it.told }.forEach { it.jpeg?.let(pics::add); names += "${it.name} (saved at ${it.path})"; if (it.jpeg != null) it.told = true } }
@@ -683,6 +683,7 @@ Then say in under 100 words what else is on the screen, and copy out any writing
             if (waiting.any { l.job in it }) return // the last round has not even begun
             waiting.addLast("[phone] They asked for this again and again, every ${l.min} minutes: “${l.job}”. Do one round of it now. It is #${l.id} in repeat: stop it there when it has no more use. Say something only if there is something new they want to know."); next_job = l.job
         }
+        if (l.far) Link.running = true
         idle?.cancel()
         if (on) pump() else start(true)
     }
@@ -719,7 +720,8 @@ Then say in under 100 words what else is on the screen, and copy out any writing
         if (!on || live?.ready != true) return
         val l = live!!
         if (l.talks) return // the next words are on their way
-        if (!l.busy) owed_at = -60_000L
+        val vows = !Cfg.helper && !l.sure && left == 0 && owes && spoke && Match.midway(after.toString()) // “let me check” is not an answer yet
+        if (vows) watch() else if (!l.busy) owed_at = -60_000L
         Hub.level = 0f
         set(if (l.busy) Call.THINKING else Call.LISTENING)
         box?.let_go(false)

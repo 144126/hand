@@ -52,12 +52,16 @@ type phone struct {
 	waiting map[string]chan reply
 	why     string        // the relay's word for why nobody answers
 	here    chan struct{} // closed when the phone is on the line
+	heard   time.Time     // the last sign of life on this line
+	again   bool          // the relay says the phone is there, but it does not answer: call it anyway
+	wake    time.Duration // how long it may take to wake up
+	note    func(string)
 }
 
 func open() (*phone, error) {
 	l, k, err := load()
 	if err != nil { return nil, err }
-	return &phone{l: l, k: k, waiting: map[string]chan reply{}}, nil
+	return &phone{l: l, k: k, waiting: map[string]chan reply{}, wake: 100 * time.Second, note: func(string) {}}, nil
 }
 
 // The wifi gets a head start, because over it nobody has to be woken and nothing uses up mobile data. Whoever is first is it.
@@ -68,7 +72,8 @@ func (p *phone) dial() (pipe, chan struct{}, error) {
 	c := make(chan got, len(p.l.Lan)+1)
 	for _, a := range p.l.Lan { go func(a string) { x, err := dialPhone(a, 1200*time.Millisecond); if err == nil && !p.known(x) { x.close(); err = errors.New("someone else") }; c <- got{x, err, true} }(a) }
 	left, far := len(p.l.Lan), false
-	start := func() { if !far { far = true; left++; go func() { x, err := dialRelay(p.k.room(), "computer"); c <- got{x, err, false} }() } }
+	as := "computer"; if p.again { as += "&again=1"; p.again = false }
+	start := func() { if !far { far = true; left++; go func() { x, err := dialRelay(p.k.room(), as); c <- got{x, err, false} }() } }
 	if left == 0 { start() }
 	head := time.After(200 * time.Millisecond)
 	var err error
@@ -80,7 +85,7 @@ func (p *phone) dial() (pipe, chan struct{}, error) {
 			if g.err != nil { if !g.near || err == nil { err = g.err }; if left == 0 { start() }; continue }
 			n := left
 			go func() { for ; n > 0; n-- { if o := <-c; o.err == nil { o.p.close() } } }()
-			p.line, p.here, p.why = g.p, make(chan struct{}), ""
+			p.line, p.here, p.why, p.heard = g.p, make(chan struct{}), "", time.Now()
 			if g.near { close(p.here) }
 			go p.read(g.p, p.here, g.near)
 			return p.line, p.here, nil
@@ -109,6 +114,7 @@ func (p *phone) read(x pipe, here chan struct{}, isHere bool) {
 		b, word, err := x.next()
 		if err != nil { break }
 		p.mu.Lock()
+		p.heard = time.Now()
 		if word != "" {
 			if word == "here" { if !isHere { isHere = true; close(here) } } else { p.why = word }
 		} else if m, body, err := p.k.open(b); err == nil {
@@ -135,12 +141,12 @@ func (p *phone) ask(m message, body []byte, wait time.Duration) (reply, chan rep
 	id := hex.EncodeToString(random(8)); m["id"] = id
 	c := make(chan reply, 32)
 	p.mu.Lock(); p.waiting[id] = c; p.mu.Unlock()
-	end := time.Now().Add(wait)
+	begin := time.Now(); end := begin.Add(wait)
 	var err error
 	for pause := 2 * time.Second; time.Now().Before(end); pause = min(pause*2, 8*time.Second) {
 		var x pipe; var here chan struct{}
 		if x, here, err = p.dial(); err != nil { time.Sleep(time.Second); continue }
-		select { case <-here: case <-time.After(min(pause*2, time.Until(end))): p.drop(x); continue } // it comes when it is awake
+		if !p.awake(x, here, begin, &end) { p.drop(x); continue }
 		m["t"] = time.Now().UnixMilli()
 		if x.send(p.k.seal(m, body)) != nil { p.drop(x); continue }
 		select {
@@ -148,15 +154,30 @@ func (p *phone) ask(m message, body []byte, wait time.Duration) (reply, chan rep
 			if e := r.m.str("error"); e != "" { p.forget(id); return r, nil, errors.New(e) }
 			return r, c, nil
 		case <-time.After(pause + time.Duration(len(body))*10*time.Microsecond):
+			p.mu.Lock(); dead := time.Since(p.heard) > 6*time.Second+time.Duration(len(body))*80*time.Microsecond; p.again = p.again || dead; p.mu.Unlock()
+			if dead { p.drop(x) }
 		}
 	}
 	p.forget(id)
 	if err == nil { p.mu.Lock(); w := p.why; p.mu.Unlock()
-		switch { case w == "waking": err = errors.New("the phone was called but did not wake up. It may be off or offline")
+		switch { case w == "waking": err = errors.New("the phone was called and has not woken up yet. It is off or offline, or its wifi holds Google's call back, which can take three minutes. Try again in a moment")
 		case strings.HasPrefix(w, "asleep"): err = errors.New("the phone could not be woken (" + w + "). Open hand on it once, then try again")
 		case w == "away": err = errors.New("the phone is not reachable. Open hand on it once, then try again")
 		default: err = errors.New("the phone did not answer in time") } }
 	return reply{}, nil, err
+}
+// Google's call reaches the phone within seconds. Only a wifi that cuts silent lines holds it back, up to three minutes, so one call is enough and we stay on the line.
+func (p *phone) awake(x pipe, here chan struct{}, begin time.Time, end *time.Time) bool {
+	for {
+		select { case <-here: return true; case <-time.After(500 * time.Millisecond): }
+		p.mu.Lock(); why, gone := p.why, p.line != x; p.mu.Unlock()
+		if gone { return false }
+		if why == "waking" {
+			if e := begin.Add(p.wake); e.After(*end) { *end = e }
+			if time.Since(begin) > 3*time.Second { p.note("waking the phone up") }
+		}
+		if time.Now().After(*end) { return false }
+	}
 }
 func (p *phone) drop(x pipe) { x.close(); p.mu.Lock(); if p.line == x { p.line = nil }; p.mu.Unlock() }
 func (p *phone) forget(id string) { p.mu.Lock(); delete(p.waiting, id); p.mu.Unlock() }

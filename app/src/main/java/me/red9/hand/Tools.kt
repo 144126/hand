@@ -25,7 +25,8 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
 
     /** The screen the model was looking at when it chose its actions. */
     private var shown: Screen = Screen("", "", emptyList(), 0, false)
-    private var paid_ok_at = 0L
+    private var unsure = "" // a tap that was held back because number and words did not fit. asked for again, it is done
+    private var paid_ok_at = 0L; private var gone_ok_at = 0L
     private val denied = HashMap<String, Long>()
     private var asked = "" // the button waiting for his yes, when the live voice does the asking
     private var asked_at = 0L
@@ -75,6 +76,9 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
             act(a, "n") { it ->
                 val hold = Match.truth(a.opt("hold"))
                 val what = if (it.label.isEmpty()) a.optString("what").trim().ifEmpty { return@act screen("[${it.n}] has no name, so say what it is too, like tap(\"${it.n}\", what=\"menu button\"). If you do not know, look().", false) } else ""
+                val meant = a.optString("what").trim()
+                if (Match.line(a.opt("n")) != null && Match.other(meant, it.label) && unsure != "$meant ${it.label}") { unsure = "$meant ${it.label}"; return@act screen("Not tapped: [${it.n}] is ${name(it)}, not “$meant”. That number is from an older screen. Use the numbers below.", false) }
+                unsure = ""
                 val on = if (hold || it.kind == "option") null else ticked(it.node); val to = a.optString("to").lowercase().trim()
                 if (to in listOf("on", "off")) { if (on == (to == "on")) return@act screen("${name(it)} is $to already.") }
                 else if (on != null && Match.line(a.opt("n")) == null) return@act screen("Not done yet: ${name(it)} is a switch, and it is ${if (on) "ON" else "OFF"} now. Say which way, like tap(\"${it.label.take(30)}\", to=\"${if (on) "off" else "on"}\").", false)
@@ -408,16 +412,17 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
      * seen: the words are the model's own, for something only a picture shows. It may word it differently next time, so then the kind and the app count.
      */
     private suspend fun refuse(kind: String, label: String, seen: Boolean = false): Out? {
-        if (!Cfg.guard) return null
+        if (!Cfg.guard && !Link.running) return null // a computer could have asked to turn the guard off
         val r = Match.risk(kind, label, if (Link.running) "" else task(), seen) ?: return null
         if (r == 'm' && System.currentTimeMillis() - paid_ok_at < 60_000) return null
+        if (r == 'd' && System.currentTimeMillis() - gone_ok_at < 5000) { gone_ok_at = 0; return null } // the “are you sure” that comes right after it
         val key = if (seen) "$r in ${h.seen.pkg}" else label
         if ((denied[key] ?: 0) > Hub.ed_at) return screen("The user already said no to “$label”. Do not try to get there another way. Tell them it was left as it is.", false)
         if (live) return permit(label, key, r)
         h.busy.unlock() // the call may still look at the screen while we wait
         val said = try { Hub.ask("about to tap “$label” in ${s.app_name(h.seen.pkg)}. ok?", true) } finally { withContext(NonCancellable) { h.busy.lock() } }
         if (Match.yes(said) == true) {
-            if (r == 'm') paid_ok_at = System.currentTimeMillis()
+            if (r == 'm') paid_ok_at = System.currentTimeMillis() else gone_ok_at = System.currentTimeMillis()
             return null
         }
         denied[key] = System.currentTimeMillis()
@@ -436,7 +441,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
         val said = answer()
         val yes = Match.yes(said) ?: return screen("NOT pressed. The user has not said yes or no yet. Ask them out loud and wait for the answer.", false)
         drop()
-        if (yes) { if (r == 'm') paid_ok_at = System.currentTimeMillis(); return null }
+        if (yes) { if (r == 'm') paid_ok_at = System.currentTimeMillis() else gone_ok_at = System.currentTimeMillis(); return null }
         denied[key] = System.currentTimeMillis()
         return screen("The user said no to “$label”. Their words: \"${said.take(200)}\". Leave it as it is and do not try another way.", false)
     }
