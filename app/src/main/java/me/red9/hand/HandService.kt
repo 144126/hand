@@ -69,6 +69,7 @@ class HandService : AccessibilityService() {
         nm.createNotificationChannel(NotificationChannel("call", "live call", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel("ask", "questions and results", NotificationManager.IMPORTANCE_HIGH))
         orb = Orb(this); phone.forget_apps()
+        Loops.load(); Link.start()
         registerReceiver(apps, IntentFilter().apply { listOf(Intent.ACTION_PACKAGE_ADDED, Intent.ACTION_PACKAGE_REMOVED, Intent.ACTION_PACKAGE_REPLACED).forEach(::addAction); addDataScheme("package") })
         Hub.scope.launch { // one place decides if we are in the foreground
             combine(Hub.call, Hub.task) { c, t -> (c != Call.OFF) to t }.collect { (calling, task) -> foreground(calling, task) }

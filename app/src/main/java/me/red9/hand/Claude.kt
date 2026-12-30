@@ -134,6 +134,19 @@ object Claude {
         new.renameTo(File(dir, VERSION)); tgz.delete()
     }
 
+    /** The account it uses, so they can tell which one it is. */
+    val account get() = runCatching { JSONObject(File(home, ".claude.json").readText()).getJSONObject("oauthAccount").getString("emailAddress") }.getOrDefault("")
+
+    /** Only the sign-in goes, claude code itself stays. The next account starts its own talk; what was said before comes along from [Past]. */
+    @Synchronized fun sign_out() {
+        if (job?.isActive == true) return
+        signing?.destroy(); signing = null; halt(); Cfg.claude_session = ""; off_until = 0; state.value = "signing out"
+        job = Hub.scope.launch(Dispatchers.IO) {
+            runCatching { command("auth", "logout").redirectErrorStream(true).start().run { outputStream.close(); if (!waitFor(15, java.util.concurrent.TimeUnit.SECONDS)) destroy() } }
+            File(home, ".claude/.credentials.json").delete(); state.value = ""
+        }
+    }
+
     /** Takes it off the phone, sign-in and all. */
     @Synchronized fun remove() { job?.cancel(); halt(); Cfg.claude = false; Cfg.claude_session = ""; dir.deleteRecursively(); state.value = "" }
 
@@ -143,7 +156,7 @@ object Claude {
         val shim = File(lib, "libshim.so").takeIf { it.exists() }?.let { listOf("--preload", it.path) }.orEmpty()
         val how = mapOf("CLAUDE_CODE_MAX_RETRIES" to "3", "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS" to "1", "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS" to "0", "CLAUDE_CODE_DISABLE_ARTIFACT" to "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY" to "1", "DISABLE_UPDATES" to "1",
             // no copies of files it changes, no made-up titles for talks nobody sees; and its small jobs, like reading a web page, go to sonnet too
-            "CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING" to "1", "CLAUDE_CODE_DISABLE_TERMINAL_TITLE" to "1", "ANTHROPIC_DEFAULT_HAIKU_MODEL" to "claude-sonnet-5-6")
+            "CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING" to "1", "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS" to "1", "CLAUDE_CODE_DISABLE_TERMINAL_TITLE" to "1", "ANTHROPIC_DEFAULT_HAIKU_MODEL" to "claude-sonnet-5-6")
         // test builds: a claude on the computer, reached through adb reverse, so no sign-in has to be on the test phone
         if (BuildConfig.DEBUG && File(dir, "far").exists()) return ProcessBuilder("/system/bin/sh", "-c", "(printf '%s\\n' \"$1\"; cat) | toybox nc 127.0.0.1 7788", "far", JSONObject().put("args", JSONArray(a.toList())).put("env", JSONObject(how)).toString()).directory(work)
         return ProcessBuilder(listOf("$lib/libmusl.so") + shim + (bin?.path ?: throw IOException("claude code is not on this phone")) + a).directory(work).apply {
@@ -226,6 +239,9 @@ object Claude {
         @Volatile var planned = 0 // how many of the phone's tools it has called for in this turn
         @Volatile var begun = 0 // and how many of them have started
         @Volatile var began = false
+        @Volatile var goal = false
+        @Volatile var did = false // a step since the last look at the goal
+        @Volatile var vain = 0 // looks at the goal with no step in between
         @Volatile var size = 0 // how much it is holding in mind, in tokens
         init { thread(name = "to claude") { runCatching { val w = p.outputStream; while (true) { w.write(pen.take().toByteArray()); if (pen.isEmpty()) w.flush() } } } }
         fun write(s: String) { pen.add(s) }
@@ -258,19 +274,22 @@ object Claude {
     @Synchronized private fun halt() { val r = run; run = null; r?.p?.destroy() }
 
     /** Ends what it is doing at once. It stays up and remembers. */
-    fun stop() { run?.write(asks("stop-${SystemClock.uptimeMillis()}", JSONObject().put("subtype", "interrupt").put("cancel_queued", true))) }
+    fun stop() { val r = run ?: return; r.write(asks("stop-${SystemClock.uptimeMillis()}", JSONObject().put("subtype", "interrupt").put("cancel_queued", true))); if (r.goal) { r.goal = false; r.say(user("/goal clear")) } }
+    private fun user(t: String) = JSONObject().put("type", "user").put("message", JSONObject().put("role", "user").put("content", t)).toString() + "\n"
 
     @Synchronized private fun start(): Run {
-        val made = listOf(Cfg.claude_model, Cfg.claude_effort, Cfg.owner, Cfg.facts, Environment.isExternalStorageManager()).joinToString("|")
+        val made = listOf(Cfg.claude_model, Cfg.claude_effort, Cfg.owner, Cfg.facts, Environment.isExternalStorageManager(), Skills.stamp()).joinToString("|")
         run?.let { if (it.p.isAlive && (it.made == made || it.busy)) return it }
         halt()
         val s = HandService.it ?: throw IOException("hand cannot use the screen yet")
         val known = Cfg.claude_session
         val mcp = JSONObject().put("mcpServers", JSONObject().put("hand", JSONObject().put("type", "sdk").put("name", "hand").put("alwaysLoad", true)))
+        val skills = Skills.plugin()
         val p = command(*TALK, "--include-partial-messages", "--model", Cfg.claude_model, "--effort", Cfg.claude_effort,
             // its usual instructions are for writing code: ours are four times smaller, which the user's plan feels
             "--system-prompt", Voice.prompt_claude(), "--system-prompt-snapshot", "off", "--setting-sources", "",
-            "--tools", "Read,Write,Edit,WebSearch,WebFetch,ToolSearch", "--mcp-config", mcp.toString(), "--allowedTools", "mcp__hand", "WebSearch", "WebFetch", "--permission-prompt-tool", "stdio", "--permission-mode", "manual",
+            "--tools", "Read,Write,Edit,WebSearch,WebFetch,ToolSearch" + if (skills != null) ",Skill" else "", "--mcp-config", mcp.toString(), "--allowedTools", "mcp__hand", "WebSearch", "WebFetch", "Skill", "--permission-prompt-tool", "stdio", "--permission-mode", "manual",
+            *(if (skills != null) arrayOf("--plugin-dir", skills, "--add-dir", skills) else emptyArray()),
             *(if (Environment.isExternalStorageManager()) arrayOf("--add-dir", Environment.getExternalStorageDirectory().path) else emptyArray()),
             *(if (known.isEmpty()) emptyArray() else arrayOf("--resume", known))).start()
         val r = Run(p, made, known.isNotEmpty())
@@ -304,17 +323,20 @@ object Claude {
             "control_cancel_request" -> line?.never_mind(m.optString("request_id"))
             "system" -> when (sub) {
                 "init" -> { r.began = true; Cfg.claude_session = m.getString("session_id") }
-                "session_state_changed" -> { r.busy = m.optString("state") != "idle"; if (!r.busy) { r.working = false; Cfg.claude_at = System.currentTimeMillis().toString(); line?.settle() } }
+                "session_state_changed" -> { r.busy = m.optString("state") != "idle"; if (!r.busy) { r.working = false; Cfg.claude_at = System.currentTimeMillis().toString()
+                    val g = Voice.new_aim(); if (g != null) { r.goal = true; r.vain = 0; r.did = false; r.say(user("/goal $g")) } else { r.goal = false; line?.settle() } } }
             }
             "stream_event" -> if (m.isNull("parent_tool_use_id")) {
                 val e = m.getJSONObject("event")
                 when (e.optString("type")) {
                     "message_start" -> { r.turn++; r.planned = 0; r.begun = 0; synchronized(r.unread) { r.unread.clear() }; e.getJSONObject("message").optJSONObject("usage")?.let { u -> r.size = listOf("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens").sumOf { u.optInt(it) } }; line?.begins() }
-                    "content_block_start" -> e.getJSONObject("content_block").let { if (it.optString("type") == "tool_use") { r.working = true; if (it.optString("name").startsWith("mcp__hand")) r.planned++ } }
+                    "content_block_start" -> e.getJSONObject("content_block").let { if (it.optString("type") == "tool_use") { r.working = true; r.did = true; if (it.optString("name").startsWith("mcp__hand")) r.planned++ } }
                     "content_block_delta" -> e.getJSONObject("delta").let { if (it.optString("type") == "text_delta") line?.text(it.getString("text")) }
                     "content_block_stop" -> line?.text_over()
                 }
             }
+            // the goal is not reached yet and it goes on by itself. it would do so forever, even when it cannot do anything
+            "user" -> if (r.goal && "Stop hook feedback" in m.toString()) { r.vain = if (r.did) 0 else r.vain + 1; r.did = false; if (r.vain > 1) stop() }
             "assistant" -> if (m.isNull("parent_tool_use_id")) m.getJSONObject("message").getJSONArray("content").let { c -> for (i in 0 until c.length()) c.getJSONObject(i).let { if (it.optString("type") == "tool_use" && !it.getString("name").startsWith("mcp__hand")) line?.other(); if (it.optString("type") == "tool_use") brief(it.getString("name"), it.optJSONObject("input") ?: JSONObject())?.let(Voice::step) } }
             "rate_limit_event" -> m.optJSONObject("rate_limit_info")?.let { if (it.optString("status") == "rejected") off_until = it.optLong("resetsAt") * 1000 }
             "result" -> if (m.optBoolean("is_error") && sub == "success") line?.failed(m.optString("result"))
@@ -368,6 +390,7 @@ object Claude {
             "WebSearch" -> "search the web for “${cut("query")}”"
             "WebFetch" -> "read ${cut("url")}"
             "ToolSearch" -> null
+            "Skill" -> "use the skill ${cut("skill").removePrefix("my:")}"
             else -> if (name.startsWith("mcp__hand__")) null else name.removePrefix("mcp__").removePrefix("claude_ai_").split("__").let { (it.drop(1) + "in" + it.first()).joinToString(" ") }.replace('_', ' ').lowercase()
         }
     }

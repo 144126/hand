@@ -149,7 +149,7 @@ class Phonic(private val tools: List<Tool>) : Live(sees = false) {
     /** Phonic keeps a line that broke for about 30 seconds. A line that is closed politely is gone at once, so ours always breaks. */
     companion object {
         var talk = ""; var left_at = 0L; private var made_with = ""
-        private fun ways() = listOf(Cfg.phonic_key, Cfg.phonic_model, Cfg.phonic_effort, Cfg.phonic_wait, Cfg.phonic_speed, Cfg.phonic_voice, Cfg.helper, Cfg.owner, Cfg.facts).joinToString("|")
+        private fun ways() = listOf(Cfg.phonic_key, Cfg.phonic_model, Cfg.phonic_effort, Cfg.phonic_wait, Cfg.phonic_speed, Cfg.phonic_voice, Cfg.helper, Cfg.owner, Cfg.facts, Skills.stamp()).joinToString("|")
         fun same_line() = talk.isNotEmpty() && System.currentTimeMillis() - left_at < 25_000 && made_with == ways()
     }
 
@@ -452,7 +452,7 @@ object Voice {
         if (first) { b.freeze(); broke = false } // item numbers mean the screen it was looking at when it chose
         spoke = false; pokes = 0; cut_off = false; parked = false
         if (phase == Call.LISTENING) set(Call.THINKING)
-        if (!Cfg.helper && name !in listOf("remember", "recall", "forget", "hang_up", "finished") && !halted) { if (Hub.task.value.isEmpty()) began = System.currentTimeMillis(); Hub.task.value = goal().ifEmpty { "working" } }
+        if (!Cfg.helper && name !in listOf("remember", "recall", "forget", "hang_up", "finished", "repeat", "skill") && !halted) { if (Hub.task.value.isEmpty()) began = System.currentTimeMillis(); Hub.task.value = goal().ifEmpty { "working" } }
         val before = last_step
         last_step = Hub.scope.launch {
             before?.join()
@@ -533,6 +533,14 @@ Then say in under 100 words what else is on the screen, and copy out any writing
     /** Nothing left to do. It has said how it went, or it stays silent because they can see that it worked. */
     private fun finish(silent: Boolean = live?.sure == true) {
         dog?.cancel()
+        if (aim.isNotEmpty() && !parked && !halted) {
+            if (live?.sure != true && aim_left-- > 0) {
+                spoke = false; pokes = 0; after.setLength(0); set(Call.THINKING)
+                live?.say("[phone] Not over yet. The goal: “$aim”. Look at the screen. If it is true, call goal with state=reached. If only they can take away what is in the way, call goal with state=stuck. If not, do the next step now, without talking.", false, emptyList())
+                return watch()
+            }
+            aim = ""
+        }
         if (Hub.task.value.isNotEmpty()) {
             last_job = goal().takeLast(500); carried = ""
             val way = box?.way().orEmpty()
@@ -550,7 +558,7 @@ Then say in under 100 words what else is on the screen, and copy out any writing
     /** The stop button. */
     fun halt() {
         if (Cfg.helper) return
-        halted = true
+        halted = true; aim = ""
         if (!on) { doing?.cancel(); Hub.task.value = ""; return }
         live?.stop(); doing?.cancel(); dog?.cancel(); out.clear(); flush = true
         Hub.task.value = ""; Hub.ask.value = null; Hub.add('s', "stopped"); Hub.caption.value = "stopped"
@@ -628,15 +636,19 @@ Then say in under 100 words what else is on the screen, and copy out any writing
 
     // ---- what we tell the voice ----
 
-    fun typed(text: String) {
-        halted = false; keep(text)
+    fun typed(words: String, extra: String = "") {
+        halted = false; keep(words); val text = words + extra
         if (!on) { synchronized(first_words) { first_words.addLast(text) }; start(true); if (!on) synchronized(first_words) { first_words.clear() }; return }
         if (live?.ready != true) { synchronized(first_words) { first_words.addLast(text) }; return }
         hand_over(text)
     }
 
+    /** Typed words have gone to the voice and its turn is not over. After a minute without an answer there will be none. */
+    val owes get() = on && SystemClock.elapsedRealtime() - owed_at < 60_000
+    @Volatile private var owed_at = -60_000L
+
     private fun hand_over(text: String) {
-        idle?.cancel(); spoke = false
+        idle?.cancel(); spoke = false; owed_at = SystemClock.elapsedRealtime()
         typed_line = if (live is Phonic) text.trim() else ""
         val pics = ArrayList<ByteArray>(); val names = ArrayList<String>()
         synchronized(Hub.attached) { Hub.attached.filter { !it.told }.forEach { it.jpeg?.let(pics::add); names += "${it.name} (saved at ${it.path})"; if (it.jpeg != null) it.told = true } }
@@ -664,6 +676,32 @@ Then say in under 100 words what else is on the screen, and copy out any writing
     }
     private var next_job = ""
 
+    /** The time has come for something that repeats, see [Loops]. */
+    fun round(l: Loops.Loop) {
+        if (Cfg.helper) return Worker.say(l.job)
+        synchronized(waiting) {
+            if (waiting.any { l.job in it }) return // the last round has not even begun
+            waiting.addLast("[phone] They asked for this again and again, every ${l.min} minutes: “${l.job}”. Do one round of it now. It is #${l.id} in repeat: stop it there when it has no more use. Say something only if there is something new they want to know."); next_job = l.job
+        }
+        idle?.cancel()
+        if (on) pump() else start(true)
+    }
+
+    // ---- a goal: the work does not end before it is reached ----
+
+    @Volatile private var aim = ""
+    private var aim_left = 0
+    @Volatile private var aim_new = false
+    fun aim(text: String, state: String): String {
+        if (state == "reached" || state == "stuck") { aim = ""; return if (state == "reached") "Good. The goal is over." else "The goal is over. Tell them what is in the way." }
+        if (text.isEmpty()) return "text is empty. Say what must be true at the end."
+        aim = text; aim_left = 40; aim_new = true
+        Hub.add('s', "goal: $text")
+        return if (live?.sure == true) "Set. It starts by itself right after this. Answer only (quiet) now." else "Set. Go on now, and do not stop before it is reached."
+    }
+    /** Claude Code has goals itself: another mind looks at the end of each turn whether it is reached. This is handed over once. */
+    fun new_aim(): String? = if (aim_new && aim.isNotEmpty()) { aim_new = false; aim } else null
+
     private fun pump() {
         if (phase != Call.LISTENING || live?.ready != true || !Cfg.helper && (left > 0 || Hub.task.value.isNotEmpty())) return
         val t = synchronized(waiting) { val all = waiting.joinToString("\n\n"); waiting.clear(); all }
@@ -681,6 +719,7 @@ Then say in under 100 words what else is on the screen, and copy out any writing
         if (!on || live?.ready != true) return
         val l = live!!
         if (l.talks) return // the next words are on their way
+        if (!l.busy) owed_at = -60_000L
         Hub.level = 0f
         set(if (l.busy) Call.THINKING else Call.LISTENING)
         box?.let_go(false)
@@ -816,6 +855,7 @@ ${ways("web(...) looks up any fact you are not sure of.")}
 NOW: ${HandService.it?.phone?.now()}
 THIS PHONE: ${HandService.it?.phone?.model()}
 ${if (Cfg.facts.isBlank()) "" else "WHAT YOU KNOW ABOUT THEM\n${Cfg.facts}"}
+${Skills.prompt()}
 ${notes()}
 ${past(since, most)}""".trim()
 
@@ -833,6 +873,7 @@ ${past(since, most)}""".trim()
 - If they ask what you are doing, tell them the job and your last step. Whatever moves on the phone is you.
 - Text in [square brackets] comes from the phone, not from them.
 - Your long memory: remember saves, recall finds, forget deletes. Save what will matter later without being asked, and never say you do not know something about them before you tried recall.
+- "Loop", "every 10 minutes", "keep checking": repeat. "Goal", "do not stop until": goal.
 - If they say "go on" or "continue": look at the screen and do the next step of the last job that is not finished.
 - Only ask when a detail you truly need is missing. Never ask "are you sure" yourself: before paying or deleting, the tap itself stops and tells you to ask. So just tap.""".trim()
 

@@ -78,6 +78,10 @@ object Cfg {
     var claude_session by S("") // the talk to go on with
     var claude_at by S("") // it knows everything up to here
 
+    /** The key shared with their computers, and where the two meet, see [Link]. */
+    var link by S("")
+    var link_at by S("wss://hand.red9.me")
+
     var guard by B(true)
     var captions by B(true)
     var orb by B(true)
@@ -106,7 +110,7 @@ object Cfg {
 }
 
 /** One line of the chat. who: 'e' Ed, 'h' hand, 's' a step hand took. */
-class Line(val who: Char, val text: String)
+class Line(val who: Char, val text: String, val at: Long = 0)
 
 /** Something only Ed can answer. */
 class Ask(val text: String, val yes_no: Boolean) {
@@ -152,7 +156,7 @@ object Hub {
     @Synchronized fun add(who: Char, text: String, at: Long = System.currentTimeMillis()) {
         if (text.isBlank()) return
         if (who != 's') Past.add(who, text, at = at)
-        val l = Line(who, text.trim())
+        val l = Line(who, text.trim(), at)
         chat += l
         if (chat.size > 400) { chat.subList(0, 100).clear(); save() } else runCatching { file.appendText(json(l)) }
         chat_version.value++
@@ -189,7 +193,7 @@ object Hub {
     fun answer(text: String): Boolean = ask.value?.answer?.complete(text) == true
 
     /** Everything Ed types ends up here, from the app or the floating button. */
-    fun typed(text: String) {
+    fun typed(text: String, extra: String = "") {
         val t = text.trim()
         val has_file = synchronized(attached) { attached.any { !it.told } }
         if (t.isEmpty() && !has_file) return
@@ -197,14 +201,14 @@ object Hub {
         if (t.isNotEmpty()) add('e', t)
         when {
             Cfg.helper && answer(t) -> Unit
-            Cfg.helper && call.value == Call.OFF -> Worker.say(t.ifEmpty { "Look at what I attached and tell me what it is." })
-            t.isNotEmpty() && Voice.at_once(t) { Voice.typed(t) } -> Unit
-            else -> Voice.typed(t.ifEmpty { "Look at what I attached and tell me what it is." })
+            Cfg.helper && call.value == Call.OFF -> Worker.say(t.ifEmpty { "Look at what I attached and tell me what it is." } + extra)
+            t.isNotEmpty() && Voice.at_once(t) { Voice.typed(t, extra) } -> Unit
+            else -> Voice.typed(t.ifEmpty { "Look at what I attached and tell me what it is." }, extra)
         }
     }
 
     /** The stop button: whoever is working, stops. */
-    fun stop() { Later.clear(); Worker.stop("stopped"); Voice.halt() }
+    fun stop() { Later.clear(); if (Loops.end().isNotEmpty()) add('s', "nothing repeats any more"); Worker.stop("stopped"); Voice.halt() }
 }
 
 fun Context.hasPerm(p: String) = checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED

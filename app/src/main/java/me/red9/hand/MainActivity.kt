@@ -144,8 +144,8 @@ class MainActivity : Activity() {
         val mute = Ui.button(this, "mute", false) { Hub.muted.value = !Hub.muted.value }
         val foot = Ui.row(this, talk.at(0, weight = 1f), mute.at(WRAP_CONTENT, MATCH_PARENT, start = 8), stop.at(WRAP_CONTENT, MATCH_PARENT, start = 8)).apply { setPadding(dp(context, 20), dp(context, 4), dp(context, 20), dp(context, 16)) }
 
-        ui.launch { combine(Hub.call, Hub.task, Hub.muted, Later.shown) { c, t, m, _ -> Triple(c, t, m) }.collect { (c, t, m) ->
-            val w = Later.shown.value
+        ui.launch { combine(Hub.call, Hub.task, Hub.muted, Later.shown, Loops.shown) { c, t, m, _, _ -> Triple(c, t, m) }.collect { (c, t, m) ->
+            val w = Later.shown.value; val again = Loops.shown.value
             state.text = when {
                 t.isNotEmpty() -> "doing: $t"
                 w.isNotEmpty() -> "waiting for: $w"
@@ -153,6 +153,7 @@ class MainActivity : Activity() {
                 c == Call.SPEAKING -> "talking"
                 c == Call.THINKING -> "thinking"
                 c != Call.OFF -> if (m) "on a call, you are muted" else "listening"
+                again.isNotEmpty() -> "again and again: $again"
                 else -> resting()
             }
             word.text = if (c == Call.OFF) "talk" else "end call"
@@ -161,7 +162,7 @@ class MainActivity : Activity() {
             talk.contentDescription = word.text
             hint.text = if (c == Call.OFF) "live call, works over every app" else "${Voice.using} is on the line"
             mute.visibility = if (c == Call.OFF) View.GONE else View.VISIBLE; mute.text = if (m) "unmute" else "mute"
-            stop.visibility = if (t.isEmpty() && w.isEmpty()) View.GONE else View.VISIBLE
+            stop.visibility = if (t.isEmpty() && w.isEmpty() && again.isEmpty()) View.GONE else View.VISIBLE
             mark.invalidate()
         } }
         ui.launch { Hub.chat_version.collect {
@@ -351,17 +352,19 @@ class MainActivity : Activity() {
                         }
                         !Claude.signed -> {
                             col.addView(Ui.button(c, busy.ifEmpty { "sign in to claude" }, busy.isEmpty()) { Claude.sign_in { url -> runOnUiThread { browse(url) } } }.at(top = 16))
-                            say("your browser opens claude's own page. hand never sees your password.")
+                            say("your browser opens claude's own page. hand never sees your password. it takes the account that is signed in there, so for another one switch on that page first.")
                         }
                         else -> {
                             if (busy.isNotEmpty()) { say(busy); col.addView(Ui.button(c, "sign in again") { Claude.sign_in { url -> runOnUiThread { browse(url) } } }.at(top = 12)) } else say("ready. a change here starts with the next call.")
+                            if (Claude.account.isNotEmpty()) say("signed in as ${Claude.account}")
+                            if (busy != "signing out") col.addView(Ui.button(c, "sign out, or use another account", false) { Voice.end(); Claude.sign_out() }.at(top = 12))
                             if (OwnEars.able) choice("ears and voice", Cfg.ears, few("claude" to "claude code hears, this phone speaks. english, no key", "phonic" to "other languages, needs a phonic key")) { Cfg.ears = it; thinker() }
                             if (OwnEars.able && Cfg.ears == "claude") choice("voice", Cfg.own_voice, Phonon.VOICES.map { Ui.Option(it, it.lowercase()) }) { Cfg.own_voice = it }.also { say("the voice is phonon by gradium, cc by-nc 4.0.") }
                             else if (Cfg.phonic_key.isEmpty()) say("to talk out loud it needs a phonic key. typing works without one.")
                             choice("claude model", Cfg.claude_model, few("sonnet" to "quick and clever", "opus" to "cleverest, slower, uses the most")) { Cfg.claude_model = it }
                             choice("claude effort", Cfg.claude_effort, few("low" to "quickest", "medium" to "", "high" to "thinks longest, slowest")) { Cfg.claude_effort = it }
                             var sure = false
-                            col.addView(Ui.button(c, "remove claude code", false) { }.apply { pressable { if (!sure) { sure = true; text = "tap again to sign out and remove it"; background = Ui.round(c, Ui.RED, Ui.PILL) } else { Voice.end(); Claude.remove(); who = ""; show_settings() } } }.at(top = 16))
+                            col.addView(Ui.button(c, "remove claude code", false) { }.apply { pressable { if (!sure) { sure = true; text = "tap again. you would have to download it again"; background = Ui.round(c, Ui.RED, Ui.PILL) } else { Voice.end(); Claude.remove(); who = ""; show_settings() } } }.at(top = 16))
                         }
                     }
                 }
@@ -410,6 +413,39 @@ class MainActivity : Activity() {
         title("about you")
         field("your name", Cfg.owner) { Cfg.owner = it }
         field("things it should always know", Cfg.facts, lines = 8) { Cfg.facts = it }
+
+        title("skills")
+        say("ways of working you wrote down. claude, phonic and gemini all use them, when you name one or when one fits.")
+        val shelf = Ui.column(c); col.addView(shelf.at())
+        fun shelf(open: String = "") {
+            shelf.removeAllViews(); val was = col; col = shelf
+            for (s in Skills.all()) {
+                shelf.addView(Ui.button(c, s.name, false) { shelf(if (open == s.id) "" else s.id) }.at(top = 12))
+                if (open != s.id) continue
+                field("the whole skill", s.file.readText(), lines = 14) { s.file.writeText(it) }
+                var gone = false
+                shelf.addView(Ui.button(c, "delete this skill", false) { }.apply { pressable { if (!gone) { gone = true; text = "tap again to delete it"; background = Ui.round(c, Ui.RED, Ui.PILL) } else { Skills.delete(s); shelf() } } }.at(top = 8))
+            }
+            shelf.addView(Ui.button(c, "new skill", false) { shelf(Skills.new().id) }.at(top = 12)); col = was
+        }
+        shelf()
+
+        title("your computer")
+        val desk = Ui.column(c); col.addView(desk.at())
+        fun desk() {
+            desk.removeAllViews(); val was = col; col = desk
+            if (Cfg.link.isEmpty()) {
+                say("an ai on your computer, such as claude code or t3 code, can send jobs, pictures and files to this phone, from anywhere. how to set it up: fdroid.red9.me/hand")
+                col.addView(Ui.button(c, "link a computer", false) { Link.new(); desk() }.at(top = 12))
+            } else {
+                say("${Link.state.value.ifEmpty { "off" }}. whoever has the code can use this phone, so paste it only on your own computer. paying and deleting still wait for your yes here.")
+                col.addView(Ui.button(c, "copy the code", false) { copy(Cfg.link) }.at(top = 12))
+                var sure = false
+                col.addView(Ui.button(c, "unlink", false) { }.apply { pressable { if (!sure) { sure = true; text = "tap again, then the code is dead"; background = Ui.round(c, Ui.RED, Ui.PILL) } else { Link.remove(); desk() } } }.at(top = 8))
+            }
+            col = was
+        }
+        desk(); ui.launch { Link.state.collect { if (in_settings && desk.isAttachedToWindow) desk() } }
 
         val kept = Memory.count()
         col.addView(Ui.text(c, if (kept == 0) "it saves what matters by itself. ask it what it remembers, or tell it to forget something." else "$kept memories. ask it what it remembers, or tell it to forget something.", 14, Ui.QUIET).at(top = 12))

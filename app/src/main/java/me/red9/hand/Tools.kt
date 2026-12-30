@@ -271,11 +271,31 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
         Tool("finished", "The job worked and they can see or hear that for themselves. Call this instead of talking.") { _ -> Out("ok") },
     )
 
+    private val lasting = listOf(
+        Tool("repeat", "Do a job again and again by itself, even with the call off. Only when they ask for a loop, for \"every ... minutes\", or to keep checking. It does not run now: do the first round yourself. Also shows and stops what repeats.",
+            listOf(P("job", "string", "The whole job in plain words, with everything needed to do it later without asking. If it should only tell them about something, say when. Leave out to see what repeats.", need = false), P("minutes", "integer", "Time between rounds. 5 if they did not say.", need = false), P("times", "integer", "How many more rounds. Leave out: until they stop it.", need = false), P("stop", "integer", "The number of the one to stop, or 0 for all.", need = false))) { a ->
+            val job = a.optString("job").trim()
+            when {
+                a.has("stop") -> Loops.end(Match.number(a.opt("stop")) ?: 0).let { Out(if (it.isEmpty()) "Nothing with that number repeats." else "Stopped: ${it.joinToString("; ")}.") }
+                job.isNotEmpty() -> Loops.add(job, (Match.number(a.opt("minutes")) ?: 5).coerceIn(1, 7 * 24 * 60), (Match.number(a.opt("times")) ?: 0).coerceAtLeast(0)).let { step("again every ${it.min} min: $job"); Out("#${it.id} repeats every ${it.min} minutes" + (if (it.left > 0) ", ${it.left} times." else ", until they stop it.") + " If the first round is not done yet, do it now.") }
+                else -> Out(Loops.all().joinToString("\n") { "#${it.id} every ${it.min} minutes: ${it.job}" }.ifEmpty { "Nothing repeats." })
+            }
+        },
+        Tool("skill", "Read one of the skills they wrote, before doing a job with it.", listOf(P("name", "string", "Its name."), P("file", "string", "Another file of that skill.", need = false))) { a ->
+            Skills.read(a.optString("name").trim(), a.optString("file").trim())?.let { step("skill: ${a.optString("name")}"); Out("$it\n\nWork this way now. What you say out loud stays short all the same.") }
+                ?: Out("There is no such skill. You have: ${Skills.all().joinToString { it.name }.ifEmpty { "none" }}.", ok = false)
+        },
+        Tool("goal", "Keep going until something is true, however many steps and tries it takes. Only when they ask for a goal, or say not to stop until it is reached.",
+            listOf(P("text", "string", "What must be true at the end, so that it can be checked on the phone."), P("state", "string", "new: start it. reached: you saw that it is true. stuck: only they can take away what is in the way.", options = listOf("new", "reached", "stuck")))) { a ->
+            Out(Voice.aim(a.optString("text").trim(), a.optString("state")))
+        },
+    )
+
     /** The live voice with its own hands: everything above, minus what only makes sense for a second mind. */
-    val alone: List<Tool> = hands_on.filter { it.name !in listOf("ask", "done") } + voice.takeLast(2)
+    val alone: List<Tool> = hands_on.filter { it.name !in listOf("ask", "done") } + voice.takeLast(2) + lasting
 
     /** For Claude Code, which searches the web better by itself. */
-    val claude: List<Tool> = (alone - web).filter { it.name != "finished" }.map {
+    val claude: List<Tool> = (alone - web).filter { it.name != "finished" && it.name != "skill" }.map {
         val last = P("last", "boolean", "true on the step that finishes the job, when there is nothing to read from the screen for them.", need = false)
         when (it.name) {
             "tap", "type" -> Tool(it.name, it.about, it.params + last, it.run)
@@ -388,7 +408,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
      */
     private suspend fun refuse(kind: String, label: String, seen: Boolean = false): Out? {
         if (!Cfg.guard) return null
-        val r = Match.risk(kind, label, task(), seen) ?: return null
+        val r = Match.risk(kind, label, if (Link.running) "" else task(), seen) ?: return null
         if (r == 'm' && System.currentTimeMillis() - paid_ok_at < 60_000) return null
         val key = if (seen) "$r in ${h.seen.pkg}" else label
         if ((denied[key] ?: 0) > Hub.ed_at) return screen("The user already said no to “$label”. Do not try to get there another way. Tell them it was left as it is.", false)

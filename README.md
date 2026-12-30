@@ -11,6 +11,9 @@ An Android app that uses your phone for you. You talk to it like a phone call, o
 - **Pictures and files.** Attach them from anywhere, or share them to hand from another app.
 - **One long talk.** Hang up, drop, restart or change the voice: the next call carries on from the last word.
 - **Waits by itself.** For an install, a download or a reply it keeps watching while you do other things, then finishes the job, even with the call off.
+- **Again and again, or until it is done.** "Every ten minutes, look if…" repeats a job, also while the phone sleeps. "Set a goal and don't stop until…" keeps it going until that is true or only you can take away what is in the way.
+- **Skills.** Ways of working you write down once, in the app. Every voice uses them.
+- **Your computer can ask too.** Claude Code, Codex, T3 Code or any other AI app sends it jobs, pictures and files: "tell hand to post this".
 - **Remembers.** It saves what matters, finds it by meaning, and corrects itself. All on the phone.
 - **Sees and uses its own app** like any other, settings included.
 - **Asks first** before paying or deleting something you did not ask it to delete.
@@ -49,6 +52,11 @@ So a model only has to say `tap(3)`. Every tool answers with what happened, the 
 | `Tools.kt` | the one list of tools, in the shape each API wants |
 | `Past.kt` | the whole talk, word for word, given to each new line |
 | `Later.kt` | watches for slow things and wakes the job up again |
+| `Loops.kt` | jobs that repeat, kept by Android's alarms |
+| `Skills.kt` | the skills, in the folder shape Claude Code reads |
+| `Link.kt` | the line to a linked computer |
+| `computer/hand.mjs` | the other end of that line: an MCP server, one file, needs only node |
+| `relay/` | the small Cloudflare worker the two meet at |
 | `Memory.kt`, `Near.kt`, `Leaf.kt` | long memory: the notes in SQLite, what they mean in a flat file of 804 bytes a note, and the 17 MB model that works the meaning out |
 | `Voice.kt` | the call and the job: microphone, speaker, Phonic and Gemini, one step after another |
 | `Claude.kt` | Claude Code on the phone: getting it, signing in, running it, and the live voice made of it and its ears |
@@ -88,6 +96,12 @@ It signs in on Claude's own page in your browser; the sign-in is kept by Claude 
 - The screen is asked for many parts at a time, and not at all while it is still moving: an app that is drawing answers one question per frame.
 - A line to Claude is dialled the moment you start to talk or type (`Door`).
 - "Open WhatsApp and tell mum …": WhatsApp starts as soon as those first words are heard, while you are still talking and Claude has yet to think (`Voice.early`).
+
+**Goals.** Claude Code has `/goal`, where another model checks at the end of each turn if the goal is reached, so hand uses that. It does not know when to give up, so hand ends it after two checks with no step in between. For Phonic and Gemini the phone does it: it sends them back to work until they call the goal reached or stuck, 40 times at most. Repeating is the same for all three, because Claude Code's own `/loop` dies with its process.
+
+**Skills.** Each is a `SKILL.md` in a folder. Claude Code gets the folder as a plugin, which costs almost no extra tokens; its settings folder would bring some twenty other skills along. Phonic and Gemini see the names and read one with the `skill` tool.
+
+**The link to a computer.** The phone keeps one WebSocket open to `hand.red9.me`. The code from settings is a 256-bit key: both ends seal every message with AES-256-GCM, and the room they meet in is a hash of the key. So the relay sees sizes and times, nothing else, and it stores nothing. Messages older than five minutes are refused, and the same one is done only once. Whoever has the code can use the phone, with one limit: paying and deleting still need a yes on the phone itself, and while such a question is open no job is taken from a computer.
 
 **Phonic or Gemini, the same hand.** Both get the same tools, the same rules and the same talk so far, so they can be swapped in the middle of a call. What one of them lacks, the phone makes up for:
 
