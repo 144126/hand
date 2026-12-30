@@ -1,0 +1,10 @@
+#!/bin/bash
+# Builds the computer's program for every system and puts it live together with the relay.
+set -euo pipefail
+cd "$(dirname "$0")"
+rm -rf site/bin; mkdir -p site/bin
+for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+	os=${t%/*} cpu=${t#*/}; end=; [ $os = windows ] && end=.exe
+	(cd ../computer && CGO_ENABLED=0 GOOS=$os GOARCH=$cpu go build -trimpath -ldflags='-s -w' -o ../relay/site/bin/hand-$os-$cpu$end .)
+done
+env -u CLOUDFLARE_API_TOKEN WRANGLER_HIDE_BANNER=true pnpm dlx wrangler deploy 2>&1 | grep -vE '^$|telemetry' | tail -8

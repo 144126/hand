@@ -433,21 +433,26 @@ class MainActivity : Activity() {
         shelf()
 
         title("your computer")
+        say("any ai agent on your computer can give hand jobs and files, from anywhere: claude code, codex, t3 code or your own scripts. paying and deleting still wait for your yes here.")
         val desk = Ui.column(c); col.addView(desk.at())
         fun desk() {
             desk.removeAllViews(); val was = col; col = desk
-            if (Cfg.link.isEmpty()) {
-                say("an ai on your computer, such as claude code or t3 code, can send jobs, pictures and files to this phone, from anywhere. how to set it up: fdroid.red9.me/hand")
-                col.addView(Ui.button(c, "link a computer", false) { Link.new(); desk() }.at(top = 12))
+            val code = Link.code.value
+            if (code.isNotEmpty()) {
+                col.addView(Ui.text(c, code.chunked(4).joinToString("-"), 26, bold = true).at(top = 16))
+                say("works once, for ten minutes. copy the line and run it on the computer, or paste it to the ai there. it installs a small program and links it.")
+                col.addView(Ui.button(c, "copy for mac or linux", true) { copy("curl -fsSL https://hand.red9.me/get | sh -s $code") }.at(top = 12))
+                col.addView(Ui.button(c, "copy for windows", false) { copy("irm https://hand.red9.me/get.ps1 | iex; hand link $code") }.at(top = 8))
+                col.addView(Ui.button(c, "never mind", false) { Link.stop_pairing() }.at(top = 8))
             } else {
-                say("${Link.state.value.ifEmpty { "off" }}. whoever has the code can use this phone, so paste it only on your own computer. paying and deleting still wait for your yes here.")
-                col.addView(Ui.button(c, "copy the code", false) { copy(Cfg.link) }.at(top = 12))
+                if (Cfg.linked.isNotEmpty()) say("linked: ${Cfg.linked}")
+                col.addView(Ui.button(c, if (Cfg.linked.isEmpty()) "link a computer" else "link another computer", false) { Link.new_code() }.at(top = 12))
                 var sure = false
-                col.addView(Ui.button(c, "unlink", false) { }.apply { pressable { if (!sure) { sure = true; text = "tap again, then the code is dead"; background = Ui.round(c, Ui.RED, Ui.PILL) } else { Link.remove(); desk() } } }.at(top = 8))
+                if (Cfg.linked.isNotEmpty()) col.addView(Ui.button(c, "unlink", false) { }.apply { pressable { if (!sure) { sure = true; text = "tap again to shut out every computer"; background = Ui.round(c, Ui.RED, Ui.PILL) } else { Link.remove(); desk() } } }.at(top = 8))
             }
             col = was
         }
-        desk(); ui.launch { Link.state.collect { if (in_settings && desk.isAttachedToWindow) desk() } }
+        ui.launch { Link.code.collect { if (in_settings && (desk.isAttachedToWindow || desk.childCount == 0)) desk() } }
 
         val kept = Memory.count()
         col.addView(Ui.text(c, if (kept == 0) "it saves what matters by itself. ask it what it remembers, or tell it to forget something." else "$kept memories. ask it what it remembers, or tell it to forget something.", 14, Ui.QUIET).at(top = 12))

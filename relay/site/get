@@ -1,0 +1,13 @@
+#!/bin/sh
+# Puts the program "hand" on this computer, so its AI agents can give jobs to hand on your phone.
+#   curl -fsSL https://hand.red9.me/get | sh -s CODE      the code comes from hand's settings on the phone
+set -eu
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+case $os in linux | darwin) ;; *) echo "On Windows use: irm https://hand.red9.me/get.ps1 | iex"; exit 1 ;; esac
+case $(uname -m) in x86_64 | amd64) cpu=amd64 ;; arm64 | aarch64) cpu=arm64 ;; *) echo "There is no build for $(uname -m) yet."; exit 1 ;; esac
+to=${HAND_BIN:-$HOME/.local/bin}; mkdir -p "$to"
+curl -fsSL "https://hand.red9.me/bin/hand-$os-$cpu" -o "$to/hand.new"
+chmod +x "$to/hand.new"; mv "$to/hand.new" "$to/hand"
+echo "hand is at $to/hand"
+case ":$PATH:" in *":$to:"*) ;; *) echo "Add $to to your PATH to call it by name." ;; esac
+[ $# -eq 0 ] || "$to/hand" link "$@"

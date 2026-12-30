@@ -6,3 +6,4 @@ local.properties
 .kotlin/
 target/
 .wrangler/
+relay/site/bin/

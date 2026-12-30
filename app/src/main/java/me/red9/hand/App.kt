@@ -82,6 +82,8 @@ object Cfg {
     /** The key shared with their computers, and where the two meet, see [Link]. */
     var link by S("")
     var link_at by S("wss://hand.red9.me")
+    var linked by S("") // their names
+    var push by S("") // where Google can wake us
 
     var guard by B(true)
     var captions by B(true)
