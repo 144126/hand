@@ -326,7 +326,7 @@ class MainActivity : Activity() {
             when (who) {
                 "" -> say("one mind hears, thinks, talks and uses the phone. nothing to set up.")
                 "other" -> {
-                    say("the live voice talks, a second ai does the screen work. any openai-style server works. it also describes pictures to phonic, which cannot see.")
+                    say("the live voice talks, a second ai does the screen work. any openai-style server works.")
                     field("address", Cfg.brain_url) { Cfg.brain_url = it }
                     field("key", Cfg.brain_key, true) { Cfg.brain_key = it }
                     later(choice("model", Cfg.brain_model, few("subq-savant-latest" to "")) { Cfg.brain_model = it }, Lists::brain_models)
@@ -378,13 +378,13 @@ class MainActivity : Activity() {
                 }.at(0, MATCH_PARENT, 1f, start = if (id == "gemini") 8 else 0))
             }
         }
-        choose(); col.addView(pair.at(top = 8)); say("if one drops or runs out, the other takes over by itself.")
+        choose(); col.addView(pair.at(top = 8)); say("if one drops or runs out, the other takes over by itself. phonic cannot see, so your gemini key looks at pictures for it.")
+        choice("waits for you", Cfg.phonic_wait, listOf("eager" to "answers at once", "standard" to "", "relaxed" to "", "measured" to "", "patient" to "lets you stop and think", "very_patient" to "waits longest").map { (id, w) -> Ui.Option(id, id.replace('_', ' '), w) }) { Cfg.phonic_wait = it }
+        choice("speed", Cfg.phonic_speed, listOf("0.8", "0.9", "1", "1.1", "1.2", "1.3", "1.5").map { Ui.Option(it, "$it×") }) { Cfg.phonic_speed = it }
         field("phonic key", Cfg.phonic_key, true) { Cfg.phonic_key = it }
         choice("phonic model", Cfg.phonic_model, few("phonic-1.1" to "", "phonic-latest" to "always the newest", "phonic-1" to "", "phonic-0.5" to "")) { Cfg.phonic_model = it }
         later(choice("phonic voice", Cfg.phonic_voice, few("sabrina" to "")) { Cfg.phonic_voice = it }, Lists::phonic_voices)
         choice("phonic effort", Cfg.phonic_effort, few("high" to "best at using the phone", "standard" to "quicker")) { Cfg.phonic_effort = it }
-        choice("phonic waits for you", Cfg.phonic_wait, listOf("eager" to "answers at once", "standard" to "", "relaxed" to "", "measured" to "", "patient" to "lets you stop and think", "very_patient" to "waits longest").map { (id, w) -> Ui.Option(id, id.replace('_', ' '), w) }) { Cfg.phonic_wait = it }
-        choice("phonic speed", Cfg.phonic_speed, listOf("0.8", "0.9", "1", "1.1", "1.2", "1.3", "1.5").map { Ui.Option(it, "$it×") }) { Cfg.phonic_speed = it }
         field("gemini key", Cfg.gemini_key, true) { Cfg.gemini_key = it }
         later(choice("gemini model", Cfg.gemini_model, few("gemini-4-live" to "", "gemini-3.8-live" to "")) { Cfg.gemini_model = it }, Lists::gemini_models)
         later(choice("gemini voice", Cfg.gemini_voice, few("Puck" to "")) { Cfg.gemini_voice = it }, Lists::gemini_voices)

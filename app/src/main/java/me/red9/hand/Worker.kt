@@ -10,6 +10,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -21,10 +22,10 @@ import java.io.IOException
 object Brain {
     class Refused(message: String) : Exception(message)
 
-    suspend fun chat(messages: JSONArray, tools: JSONArray?, effort: String = Cfg.brain_effort): JSONObject {
-        if (Cfg.brain_url.isEmpty()) throw Refused("no brain is set. open hand, settings, and fill in the brain address and key.")
-        val body = JSONObject().put("model", Cfg.brain_model).put("messages", messages).apply { if (tools != null) put("tools", tools); if (effort.isNotEmpty()) put("reasoning_effort", effort) }.toString()
-        val req = Request.Builder().url(Cfg.brain_url.trimEnd('/') + "/chat/completions").header("Authorization", "Bearer ${Cfg.brain_key}").post(body.toRequestBody("application/json".toMediaType())).build()
+    suspend fun chat(messages: JSONArray, tools: JSONArray?, effort: String = Cfg.brain_effort, url: String = Cfg.brain_url, key: String = Cfg.brain_key, model: String = Cfg.brain_model): JSONObject {
+        if (url.isEmpty()) throw Refused("no brain is set. open hand, settings, and fill in the brain address and key.")
+        val body = JSONObject().put("model", model).put("messages", messages).apply { if (tools != null) put("tools", tools); if (effort.isNotEmpty()) put("reasoning_effort", effort) }.toString()
+        val req = Request.Builder().url(url.trimEnd('/') + "/chat/completions").header("Authorization", "Bearer $key").post(body.toRequestBody("application/json".toMediaType())).build()
         if (BuildConfig.DEBUG) java.io.File(Hub.dir, "last.json").writeText(body)
         var wait = 700L
         var last = ""
@@ -53,10 +54,14 @@ object Brain {
     fun image(jpeg: ByteArray): JSONObject = JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP)))
     fun words(t: String): JSONObject = JSONObject().put("type", "text").put("text", t)
 
-    /** Lends its eyes to a voice that cannot see. */
-    suspend fun see(jpeg: ByteArray, question: String): String = runCatching {
-        chat(JSONArray().put(JSONObject().put("role", "user").put("content", JSONArray().put(words(question)).put(image(jpeg)))), null).optString("content")
-    }.getOrElse { if (it is CancellationException) throw it; "(could not look: ${it.message})" }
+    /** Lends its eyes to a voice that cannot see: Google's, free with the gemini key, or else the second ai's. */
+    suspend fun see(jpeg: ByteArray, question: String): String {
+        if (Cfg.gemini_key.isEmpty() && Cfg.brain_url.isEmpty()) return "(You cannot see pictures: that needs a gemini key in settings. Do not guess what is in it.)"
+        val q = JSONArray().put(JSONObject().put("role", "user").put("content", JSONArray().put(words(question)).put(image(jpeg))))
+        // the voice waits 30 seconds for a step at most
+        return runCatching { withTimeoutOrNull(20_000) { (if (Cfg.gemini_key.isEmpty()) chat(q, null) else chat(q, null, "minimal", "https://generativelanguage.googleapis.com/v1beta/openai", Cfg.gemini_key, "gemini-flash-lite-latest")).optString("content") } ?: "(Could not look: it took too long.)" }
+            .getOrElse { if (it is CancellationException) throw it; "(Could not look: ${it.message})" }
+    }
 }
 
 /** Does whole jobs on the phone: look, act, look again, until it is finished. */

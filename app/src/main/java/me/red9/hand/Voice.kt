@@ -15,6 +15,8 @@ import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -56,6 +58,8 @@ abstract class Live(val sees: Boolean) : WebSocketListener() {
     /** Has more to say than has been heard so far. */
     open val talks = false
     open val hears get() = ready
+    /** How fast its sound has to be played. 1 when the service speaks at the chosen speed by itself. */
+    open val pace get() = 1f
     /** Stops what it is doing and saying. */
     open fun stop() = Unit
     /** The same talk, with or without sound. */
@@ -98,7 +102,7 @@ class Gemini(private val tools: List<Tool>) : Live(sees = true) {
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", Voice.prompt(if (fresh) handle_at else 0, 45_000)))))
             .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", Tools.gemini(tools)))) // google's own search is refused on free keys
             // people pause in the middle of a sentence: wait a little before taking the turn
-            .put("realtimeInputConfig", JSONObject().put("automaticActivityDetection", JSONObject().put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW").put("silenceDurationMs", 900)))
+            .put("realtimeInputConfig", JSONObject().put("automaticActivityDetection", JSONObject().put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW").put("silenceDurationMs", Match.patience(Cfg.phonic_wait))))
             .put("inputAudioTranscription", JSONObject()).put("outputAudioTranscription", JSONObject())
             // a small memory window keeps answers fast and stays inside the free limit of 65k tokens a minute
             .put("contextWindowCompression", JSONObject().put("triggerTokens", if (Cfg.helper) "24000" else "40000").put("slidingWindow", JSONObject().put("targetTokens", if (Cfg.helper) "9000" else "16000")))
@@ -107,6 +111,7 @@ class Gemini(private val tools: List<Tool>) : Live(sees = true) {
 
     override fun hear(pcm: ByteArray) = send(JSONObject().put("realtimeInput", JSONObject().put("audio", JSONObject().put("data", Base64.encodeToString(pcm, Base64.NO_WRAP)).put("mimeType", "audio/pcm;rate=16000"))))
     override fun quiet() = send(JSONObject().put("realtimeInput", JSONObject().put("audioStreamEnd", true)))
+    override val pace get() = Cfg.phonic_speed.toFloatOrNull() ?: 1f
 
     override fun say(text: String, from_ed: Boolean, pics: List<ByteArray>) {
         val parts = JSONArray()
@@ -309,7 +314,13 @@ object Voice {
     @Synchronized fun swap() {
         if (!on) return
         live?.close(); Phonic.talk = ""; down.clear(); using = pick() ?: return end()
-        tries = 1; out.clear(); set(Call.JOINING); dial()
+        take_along(); tries = 1; out.clear(); set(Call.JOINING); dial()
+    }
+
+    /** What they just said and nobody answered goes to the next voice. In a job it gets those words anyway. */
+    private fun take_along() {
+        val t = synchronized(pen) { ed_line.toString().trim().also { write_down() } }
+        if (t.isNotEmpty() && Hub.task.value.isEmpty()) synchronized(first_words) { first_words.addLast(t) }
     }
 
     fun toggle() = if (on && !quiet) hang_up() else join()
@@ -364,7 +375,7 @@ object Voice {
             if (next != null) {
                 tries = 1
                 Hub.note("$using would not connect (${why.ifEmpty { "error $code" }.take(120)}). using $next for now.")
-                using = next
+                using = next; take_along()
             } else { Hub.note("the call dropped: ${why.ifEmpty { "error $code" }.take(160)}"); return end() }
         }
         set(Call.JOINING)
@@ -446,7 +457,7 @@ object Voice {
             var r = when {
                 halted -> STOPPED
                 broke -> Out("Skipped, because the step before it did not work. Look at the screen it left and choose again.", ok = false)
-                else -> { val a = async { b.run(tools, name, args) }; doing = a; try { a.await() } catch (e: kotlinx.coroutines.CancellationException) { if (!isActive) throw e; STOPPED } }
+                else -> { val a = async { b.run(tools, name, args).let { if (l.sees || it.pics.isEmpty()) it else in_words(name, it) } }; doing = a; try { a.await() } catch (e: kotlinx.coroutines.CancellationException) { if (!isActive) throw e; STOPPED } }
             }
             if (!r.ok) { broke = true; stumbled = true }
             // the last step brought its own words: they hear them now, not after one more round of thinking
@@ -479,6 +490,16 @@ object Voice {
         }
     }
 
+    /** For a voice that cannot see. The words come first, so they are never cut off and stay in the memory of the talk. */
+    private suspend fun in_words(name: String, o: Out): Out = coroutineScope {
+        val q = if (name == "files") "Copy out all the writing in this picture, word for word. Then say in under 100 words what else there is to see, if anything."
+            else """This is the screen of a phone. Things that have a yellow tag with a number got it from you.
+First list every button, icon and other thing that can be tapped, one per line, in this form: its words or what it is | its colour | its yellow number, or none | the middle of it as x,y, with x from 0 (left edge) to 1000 (right edge) and y from 0 (top edge) to 1000 (bottom edge).
+Then say in under 100 words what else is on the screen, and copy out any writing you did not list yet."""
+        val seen = o.pics.map { async { Brain.see(it, q) } }.awaitAll()
+        Out("You cannot see pictures yourself, so this is what it shows, in words:\n${seen.joinToString("\n\n")}\n\n${o.text}", ok = o.ok, parked = o.parked)
+    }
+
     /** Some models go silent after a step. Nudge them, twice at most. */
     private fun watch() {
         dog?.cancel()
@@ -494,8 +515,8 @@ object Voice {
                 if (Hub.ask.value != null && spoke) return@launch // it asked him something; his answer moves it on
                 if (++pokes > 2 || spoke && !cut_off && !Match.midway(after.toString())) return@launch finish()
                 if (BuildConfig.DEBUG) Log.i("hand", "voice: nudge $pokes")
-                live?.say("[phone] Their words so far: “${goal()}”. If they changed the job or said stop, follow that. If it is not finished, do the next step now. If it is finished and they do not know yet, tell them the result.", false, emptyList())
-                cut_off = false; spoke = false; after.setLength(0); moved_at = SystemClock.uptimeMillis()
+                live?.say("${if (missed.isEmpty()) "" else "$missed\n\n"}[phone] Their words so far: “${goal()}”. If they changed the job or said stop, follow that. If it is not finished, do the next step now. If it is finished and they do not know yet, tell them the result.", false, emptyList())
+                missed = ""; cut_off = false; spoke = false; after.setLength(0); moved_at = SystemClock.uptimeMillis()
             }
         }
     }
@@ -735,11 +756,11 @@ object Voice {
         val rate = 24000
         val fmt = AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()
         val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val t = AudioTrack.Builder().setAudioFormat(fmt).setBufferSizeInBytes(maxOf(min, rate * 2 / 6))
+        val t = AudioTrack.Builder().setAudioFormat(fmt).setBufferSizeInBytes(maxOf(min, rate * 2 / 6) * 3 / 2) // room for one and a half times the speed
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).build()
         t.play()
         val slice = rate * 2 / 25
-        var hush = 0; var low = false
+        var hush = 0; var low = false; var pace = 1f; var rich = false
         while (on && run_no == me) {
             if (flush) { flush = false; t.pause(); t.flush(); t.play(); if (phase == Call.SPEAKING) rest() }
             val s = out.poll(160, TimeUnit.MILLISECONDS)
@@ -749,6 +770,9 @@ object Voice {
             hush = if (b == null) 9999 else if (loud(b, b.size) < 0.003f) hush + b.size / (rate * 2 / 1000) else 0
             if (hush > 700 || hush > 0 && phase != Call.SPEAKING) { if (phase == Call.SPEAKING) rest(); continue }
             if (b == null) continue
+            // Gemini sends sound hardly faster than it is spoken: hurry only while there is enough of it, or it stutters
+            val more = out.sumOf { it.bytes.size }; rich = more > rate * 2 * (if (rich) 0.25 else 0.8)
+            (live?.pace ?: 1f).let { if (it > 1 && !rich) 1f else it }.let { if (it != pace) { pace = it; runCatching { t.playbackParams = t.playbackParams.setSpeed(it) }; if (BuildConfig.DEBUG) Log.i("hand", "voice: speed ${t.playbackParams.speed}") } }
             if (BuildConfig.DEBUG) { if (phase != Call.SPEAKING) Log.i("hand", "voice: starts speaking"); java.io.File(Hub.dir, "out.pcm").appendBytes(b) }
             if (phase != Call.JOINING) set(Call.SPEAKING)
             var i = 0

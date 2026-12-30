@@ -123,6 +123,9 @@ object Match {
     /** Written marks that sound wrong when read out. */
     fun spoken(t: String) = t.replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1").replace(Regex("(?m)^\\s*(#+|[-*•]|\\d+\\.)\\s+"), "").replace(Regex("\\*+|`+|__"), "").replace(Regex("\\s+"), " ").trim()
 
+    /** How many ms of silence end their turn, for a voice that wants a number and not Phonic's word for it. */
+    fun patience(w: String) = when (w) { "eager" -> 400; "relaxed" -> 1200; "measured" -> 1500; "patient" -> 2000; "very_patient" -> 3000; else -> 900 }
+
     /** gemini-3.8-live and up know "behavior"; older ones refuse the call when they see it. */
     fun newer_live(model: String) = (Regex("gemini-(\\d+(?:\\.\\d+)?)-live").find(model)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0) >= 3.8
 

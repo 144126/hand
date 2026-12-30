@@ -175,10 +175,9 @@ object Ui {
             val call = Hub.call.value
             val working = Hub.task.value.isNotEmpty()
             val talking = call == Call.SPEAKING
-            val w = width.toFloat(); val h = height.toFloat(); val line = w * 0.035f
-            p.style = Paint.Style.FILL; p.color = if (talking) PAPER else INK; c.drawCircle(w / 2, h / 2, (w - line) / 2, p)
-            p.style = Paint.Style.STROKE; p.strokeWidth = line; p.color = if (talking) INK else PAPER; c.drawCircle(w / 2, h / 2, (w - line) / 2, p)
-            p.style = Paint.Style.FILL
+            val w = width.toFloat(); val h = height.toFloat()
+            p.color = if (talking) PAPER else INK; c.drawCircle(w / 2, h / 2, w / 2, p)
+            p.color = if (talking) INK else PAPER
 
             t += 0.09f
             val live = call != Call.OFF || working

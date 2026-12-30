@@ -159,6 +159,11 @@ class PlainTest {
         for (t in listOf("Dark theme is on and the font is at its biggest.", "I'll be honest, that did not work. The page is blocked.", "You have 4 gigabytes left.")) assertFalse(t, Match.midway(t))
     }
 
+    @Test fun waiting_grows_from_eager_to_very_patient() {
+        val l = listOf("eager", "standard", "relaxed", "measured", "patient", "very_patient").map(Match::patience)
+        assertEquals(l.sorted().distinct(), l); assertEquals(900, Match.patience("something new"))
+    }
+
     @Test fun only_new_live_models_get_the_new_field() { assertTrue(Match.newer_live("gemini-4-live")); assertTrue(Match.newer_live("gemini-3.8-live")); assertFalse(Match.newer_live("gemini-3.1-flash-live-preview")); assertFalse(Match.newer_live("gemini-2.5-flash-native-audio-latest")) }
 
     @Test fun web_pages_become_plain_text() = assertEquals("Hi & bye\nnext", Match.plain("<head><title>x</title></head><p>Hi &amp; <b>bye</b></p><script>var a=1</script><div>next</div>"))

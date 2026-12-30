@@ -57,7 +57,7 @@ object Cfg {
     var phonic_model by S("phonic-1.1")
     var phonic_voice by S("sabrina")
     var phonic_effort by S("high")
-    var phonic_wait by S("standard")
+    var phonic_wait by S("standard") // these two count for gemini as well
     var phonic_speed by S("1")
 
     /** Off: the live voice does everything itself. On: it hands screen work to the brain below. */

@@ -88,6 +88,13 @@ It signs in on Claude's own page in your browser; the sign-in is kept by Claude 
 - A line to Claude is dialled the moment you start to talk or type (`Door`).
 - "Open WhatsApp and tell mum …": WhatsApp starts as soon as those first words are heard, while you are still talking and Claude has yet to think (`Voice.early`).
 
+**Phonic or Gemini, the same hand.** Both get the same tools, the same rules and the same talk so far, so they can be swapped in the middle of a call. What one of them lacks, the phone makes up for:
+
+- Phonic cannot see. Every picture it asks for (the screen, a photo, a PDF page) is put into words first, by `gemini-flash-lite-latest` on the free Gemini key, or by the second ai when there is no such key. Buttons come with their colour and exact place, so it can tap them.
+- Gemini has no setting for speed, and sends its sound hardly faster than it is spoken. The phone plays it faster while enough of it is waiting, so a long answer never stutters but is only partly quicker.
+- "Waits for you" is a word for Phonic and a number of milliseconds for Gemini (`Match.patience`).
+- Not the same: Gemini starts a new line with the last 45,000 letters of the talk and Phonic with 100,000, because a free Gemini key takes 65k tokens a minute. And only Phonic can listen and speak for Claude in other languages.
+
 **Staying one call.** Phonic keeps a broken line for about 30 seconds and Gemini a finished one for two hours, so inside that hand picks up the very same session. After that the new line gets `Past.kt`: every word both of you said, every step and its result. Only old screens are left out.
 
 **Memory model.** [mdbr-leaf-ir](https://huggingface.co/MongoDB/mdbr-leaf-ir) by MongoDB, Apache-2.0, packed by `tools/leaf.py` and run in plain Kotlin. On 24 questions over 300 real notes it put the right one first 14 times (EmbeddingNandi-450M, 279 MB: 17; EmbeddingGemma-300M, 197 MB: 15; blink-8M, 8 MB: 7).
