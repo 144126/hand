@@ -92,7 +92,7 @@ object Worker {
             done_at = System.currentTimeMillis()
             Hub.task.value = ""
             Hub.caption.value = end
-            if (Hub.call.value != Call.OFF) { Hub.add('s', "done"); Voice.event("[task finished] $end\nTell the user this in your own words, briefly.") }
+            if (Hub.call.value != Call.OFF) { Hub.add('s', "done"); Voice.event("[task finished] $end\nOnly if they asked to know something, or it did not work, tell them in a few words. If not, call finished().") }
             else { Hub.add('h', end); HandService.it?.tell_ed(end) }
         }
     }

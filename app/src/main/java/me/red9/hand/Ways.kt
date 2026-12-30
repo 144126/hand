@@ -13,8 +13,8 @@ import java.io.File
  * What it decides after that hangs on what the screen says, so that is never repeated.
  */
 object Ways {
-    /** say: what to tell them when it has worked. Empty: the answer is on the screen it ends on, and Claude has to read it. */
-    class Way(val key: String, val steps: List<Pair<String, JSONObject>>, val say: String)
+    /** whole: these steps are all of it. If not, Claude has to read the screen it ends on. */
+    class Way(val key: String, val steps: List<Pair<String, JSONObject>>, val whole: Boolean)
 
     private val file get() = File(Hub.dir, "ways.json")
     private var known: JSONObject? = null
@@ -25,21 +25,20 @@ object Ways {
     @Synchronized fun find(text: String): Way? {
         val key = Match.same_again(text) ?: return null
         val w = all.optJSONObject(key) ?: return Match.switch(key)?.let { (page, name, to) ->
-            Way(key, listOf("phone" to JSONObject().put("action", "open").put("value", page).put("then", "$name=$to")), "${key_name(name)} is $to.") }
+            Way(key, listOf("phone" to JSONObject().put("action", "open").put("value", page).put("then", "$name=$to")), true) }
         val s = w.optJSONArray("steps")?.takeIf { w.optInt("times") > 1 } ?: return null // none when it did not work, see drop
-        return Way(key, (0 until s.length()).map { s.getJSONArray(it).let { x -> x.getString(0) to x.getJSONObject(1) } }, w.optString("say"))
+        return Way(key, (0 until s.length()).map { s.getJSONArray(it).let { x -> x.getString(0) to x.getJSONObject(1) } }, w.optBoolean("whole") || w.optString("say").isNotEmpty()) // say: from before 1.9
     }
-    private fun key_name(n: String) = n.removePrefix("Use ").replaceFirstChar(Char::uppercase)
 
-    @Synchronized fun learn(text: String, steps: List<Pair<String, JSONObject>>, say: String) {
+    @Synchronized fun learn(text: String, steps: List<Pair<String, JSONObject>>, whole: Boolean) {
         val key = Match.same_again(text) ?: return
         if (steps.first().first != "phone" || !steps.all { (n, a) -> harmless(n, a) }) return
-        val s = JSONArray(); steps.forEach { (n, a) -> s.put(JSONArray().put(n).put(JSONObject(a.toString()).apply { remove("say") })) }
+        val s = JSONArray(); steps.forEach { (n, a) -> s.put(JSONArray().put(n).put(JSONObject(a.toString()).apply { remove("last") })) }
         val times = 1 + if (all.optJSONObject(key)?.optJSONArray("steps")?.toString().equals(s.toString(), true)) all.getJSONObject(key).optInt("times") else 0
-        all.remove(key); all.put(key, JSONObject().put("steps", s).put("say", say).put("times", times)) // the newest is last
+        all.remove(key); all.put(key, JSONObject().put("steps", s).put("whole", whole).put("times", times)) // the newest is last
         while (all.length() > 400) all.remove(all.keys().next())
         used(key); keep()
-        if (BuildConfig.DEBUG) Log.i("hand", "ways: “$key” $s $say, $times times")
+        if (BuildConfig.DEBUG) Log.i("hand", "ways: “$key” $s whole=$whole, $times times")
     }
 
     fun used(key: String) { last = key; last_at = SystemClock.uptimeMillis() }

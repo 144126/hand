@@ -241,7 +241,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
             if (t.isEmpty()) return@Tool Out("task is missing. Say in one sentence what should be done.", ok = false)
             val was = Worker.running
             Worker.say(t)
-            Out(if (was) "Your hands were already busy, so they were told this too. You will get a [task finished] line." else "Started. Tell the user you are on it. Do not say it is finished until a [task finished] line comes.")
+            Out(if (was) "Your hands were already busy, so they were told this too. You will get a [task finished] line." else "Started. Call finished() now, without a word. Do not say it is done until a [task finished] line comes.")
         },
         Tool("tell_task", "Pass something to the running job: a change, an extra detail, or the user's answer to its question.", listOf(P("message", "string", "What the user said."))) { a ->
             val t = a.optString("message").trim()
@@ -268,17 +268,18 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
         },
         remember, recall, forget,
         Tool("hang_up", "End the call when the user says goodbye. A running job carries on by itself.") { _ -> Voice.leave_after_speech(); Out("Say a two word goodbye.") },
+        Tool("finished", "The job worked and they can see or hear that for themselves. Call this instead of talking.") { _ -> Out("ok") },
     )
 
     /** The live voice with its own hands: everything above, minus what only makes sense for a second mind. */
-    val alone: List<Tool> = hands_on.filter { it.name !in listOf("ask", "done") } + voice.last()
+    val alone: List<Tool> = hands_on.filter { it.name !in listOf("ask", "done") } + voice.takeLast(2)
 
     /** For Claude Code, which searches the web better by itself. */
-    val claude: List<Tool> = (alone - web).map {
-        val say = P("say", "string", "Only on the very last step of a job: the sentence to tell them. They hear it the moment the step works.", need = false)
+    val claude: List<Tool> = (alone - web).filter { it.name != "finished" }.map {
+        val last = P("last", "boolean", "true on the step that finishes the job, when there is nothing to read from the screen for them.", need = false)
         when (it.name) {
-            "tap", "type" -> Tool(it.name, it.about, it.params + say, it.run)
-            "phone" -> Tool(it.name, it.about, it.params + P("then", "string", "With open: what to tap after that, by the words on it, one after the other. \"Hotspot > Use hotspot=on\" taps Hotspot, then turns that switch on. Always give it when you know or can guess the way.", need = false) + say) { a -> go_on(it.run(a), a.optString("then")) }
+            "tap", "type" -> Tool(it.name, it.about, it.params + last, it.run)
+            "phone" -> Tool(it.name, it.about, it.params + P("then", "string", "With open: what to tap after that, by the words on it, one after the other. \"Hotspot > Use hotspot=on\" taps Hotspot, then turns that switch on. Always give it when you know or can guess the way.", need = false) + last) { a -> go_on(it.run(a), a.optString("then")) }
             else -> it
         }
     }
@@ -515,7 +516,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
         fun phonic(l: List<Tool>) = JSONArray(l.map { t ->
             val strict = JSONObject().put("type", "object").put("additionalProperties", false).put("required", JSONArray(t.params.map { it.name }))
                 .put("properties", JSONObject().apply { t.params.forEach { p -> put(p.name, JSONObject().put("type", if (p.need) p.type else JSONArray().put(p.type).put("null")).put("description", p.about).apply { p.options?.let { put("enum", JSONArray(it).apply { if (!p.need) put(JSONObject.NULL) }) } }) } })
-            JSONObject().put("type", "custom_websocket").put("execution_mode", "sync").put("tool_call_output_timeout_ms", 30_000).put("require_speech_before_tool_call", false)
+            JSONObject().put("type", "custom_websocket").put("execution_mode", "sync").put("tool_call_output_timeout_ms", 30_000).put("require_speech_before_tool_call", false).apply { if (t.name == "finished") put("forbid_speech_after_tool_call", true) }
                 .put("tool_schema", JSONObject().put("type", "function").put("function", JSONObject().put("name", t.name).put("description", t.about).put("strict", true).put("parameters", strict)))
         })
     }

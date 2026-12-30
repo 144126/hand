@@ -2,7 +2,7 @@
 
 An Android app that uses your phone for you. You talk to it like a phone call, or type, and it taps, types, scrolls, reads and swipes in any app while you do something else.
 
-- **Live call over every app.** Tap the floating button and talk. It answers out loud, does the job in the background and tells you when it is done. You can interrupt it, add to a job, or say stop.
+- **Live call over every app.** Tap the floating button and talk. It answers out loud, does the job and stays silent when you can see that it worked. It talks when you asked something or when it did not work. You can interrupt it, add to a job, or say stop.
 - **One mind.** Phonic 1.1 does the talking and the tapping. Gemini Live takes over by itself if Phonic drops or runs out of credit. A second model for the screen work is there as a switch, off by default.
 - **Or Claude Code thinks.** Signed in with your own Claude plan, running right here on the phone, no computer needed. Its own dictation hears you and a small voice on the phone (Phonon) answers, so it needs no key at all.
 - **Small things at once.** Torch, volume, brightness, timers, alarms, music, time, battery and opening an app happen the moment you ask, with no AI in between.
@@ -83,7 +83,7 @@ It signs in on Claude's own page in your browser; the sign-in is kept by Claude 
 - Small things never go to Claude (`Match.all_at_once`): a sentence that is nothing but those, like "open settings and tell me how much storage is left".
 - What was asked before in the same words is done again without asking (`Ways.kt`). Only Claude's first answer is kept, the one it gives before it sees a screen, and only when it was the same twice. The steps go through the same tools and checks as ever. Whatever sends, pays, deletes or calls someone is never repeated like this. When a step does not fit any more, or you say no, it is forgotten and Claude takes over.
 - `phone("open", "network settings", then="Hotspot > Use hotspot=on", say="Your hotspot is on.")` is a whole job in one answer. Things on a screen that is not open yet are named by their words. A switch says which way it should end up, so it is never flipped the wrong way.
-- `say` on the last step is spoken the moment the step works, without asking Claude again.
+- No words after a job that worked. Claude answers `(quiet)`; Phonic and Gemini call `finished`, after which nothing they say is played. `last` marks the step that ends a job, so the same request can be done again without asking Claude.
 - What the long memory knows about a request comes along with it, and so does the way the same job was done last time.
 - The screen is asked for many parts at a time, and not at all while it is still moving: an app that is drawing answers one question per frame.
 - A line to Claude is dialled the moment you start to talk or type (`Door`).

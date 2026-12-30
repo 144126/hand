@@ -446,7 +446,7 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
     override fun quiet() { ears?.quiet() }
     override fun stop() { plan = null; hush(); Claude.stop() }
     override fun know(text: String) = false
-    override fun result(id: String, name: String, out: Out) { plan?.let { if (!out.ok || out.parked) it.bad = true; if (HEARD in out.text) it.told = true }; steps.remove(id)?.invoke(out) }
+    override fun result(id: String, name: String, out: Out) { plan?.let { if (!out.ok || out.parked) it.bad = true; if (LAST in out.text) it.whole = true }; steps.remove(id)?.invoke(out) }
 
     @Synchronized private fun hush() { ears?.hush(); queue.clear(); unsaid.clear(); saying = null; text.setLength(0); hold = false; deaf = true }
 
@@ -491,14 +491,14 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
     private var facts = false // the last notes had more in them than old jobs
 
     /** The first answer to a request, on its way to [Ways]. */
-    private class Plan(val words: String) { val steps = ArrayList<Pair<String, JSONObject>>(); var turn = -1; var more = false; var bad = false; var told = false }
+    private class Plan(val words: String) { val steps = ArrayList<Pair<String, JSONObject>>(); var turn = -1; var more = false; var bad = false; var whole = false }
     @Volatile private var plan: Plan? = null
     /** Claude does something of its own, like a web search. */
     fun other() { plan?.let { if (it.turn < 0) plan = null else it.more = true } }
     private fun keep() {
         val p = plan?.takeIf { it.steps.isNotEmpty() } ?: return
         plan = null
-        if (!p.bad) Ways.learn(p.words, p.steps, if (p.told && !p.more) p.steps.last().second.optString("say") else "")
+        if (!p.bad) Ways.learn(p.words, p.steps, p.whole && !p.more)
     }
 
     /** Where they are, so "answer that" needs no extra step to look. Only when it is a new screen and not hand itself. */
@@ -558,11 +558,9 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
     /** The phone did it by itself. Claude hears of it with the next words. */
     fun did(asked: String, said: String, loud: Boolean) {
         synchronized(this) { news += "They said “$asked” -> $said\n" }
-        if (loud) aloud(said) else Hub.add('h', said)
+        if (loud) { synchronized(this) { speak(said) }; if (!this.loud) Voice.write_down() } else Hub.add('h', said)
         settle()
     }
-
-    override fun aloud(text: String): Boolean { synchronized(this) { speak(text) }; if (!loud) Voice.write_down(); return true }
 
     fun text_over() { synchronized(this) { if (text.isNotEmpty()) speak(text.toString()); text.setLength(0) }; if (!loud) Voice.write_down() }
 

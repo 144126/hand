@@ -28,7 +28,7 @@ object Past {
         else chat.filter { it.who != 's' }.forEach { add(it.who, it.text, at = 0) } // from before this file existed
     }
 
-    @Synchronized fun last(who: Char) = all.lastOrNull { it.who == who }?.text
+    @Synchronized fun last(who: Char, since: Long) = all.lastOrNull { it.who == who }?.takeIf { it.at >= since }?.text
 
     @Synchronized fun tell(since: Long, most: Int) = write(all.filter { it.at >= since }, System.currentTimeMillis(), most)
 
