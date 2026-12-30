@@ -184,6 +184,9 @@ class Phonic(private val tools: List<Tool>) : Live(sees = false) {
     }
 }
 
+/** Goes with the result of a step that brought its own last words. */
+const val HEARD = "They have already heard you say"
+
 /**
  * The call: microphone, speaker, and whichever live voice is on. Survives drops by rejoining where it was.
  * With Cfg.helper off, the voice also does the work on the screen, step after step, by itself.
@@ -448,7 +451,7 @@ object Voice {
             if (!r.ok) { broke = true; stumbled = true }
             // the last step brought its own words: they hear them now, not after one more round of thinking
             val told = args.optString("say").trim()
-            if (told.isNotEmpty() && r.ok && !halted && !r.parked && "looks the same" !in r.text && l.aloud(told)) r = Out("${r.text}\n\nThey have already heard you say: “$told”. If that is right and nothing is left to do, answer only (quiet).", r.pics)
+            if (told.isNotEmpty() && r.ok && !halted && !r.parked && "looks the same" !in r.text && l.aloud(told)) r = Out("${r.text}\n\n$HEARD: “$told”. If that is right and nothing is left to do, answer only (quiet).", r.pics)
             parked = r.parked
             Past.add('t', "$name($args)", r.text)
             if (BuildConfig.DEBUG) Log.i("hand", "voice: $name $args -> ${r.text.take(140)}")
@@ -521,8 +524,9 @@ object Voice {
 
     /** The stop button. */
     fun halt() {
-        if (!on || Cfg.helper) return
+        if (Cfg.helper) return
         halted = true
+        if (!on) { doing?.cancel(); Hub.task.value = ""; return }
         live?.stop(); doing?.cancel(); dog?.cancel(); out.clear(); flush = true
         Hub.task.value = ""; Hub.ask.value = null; Hub.add('s', "stopped"); Hub.caption.value = "stopped"
         done_at = System.currentTimeMillis(); carried = ""; last_job = ""
@@ -536,20 +540,58 @@ object Voice {
         val s = HandService.it ?: return false
         val l = live
         if (on && l?.sure != true || Cfg.helper || Hub.ask.value != null || synchronized(Hub.attached) { Hub.attached.any { !it.told } }) return false
-        val (act, v) = Match.at_once(text) { s.phone.apps().map { it.name } } ?: run { early(text); return false }
-        if (Hub.task.value.isNotEmpty() && act !in listOf("torch", "volume", "play", "pause", "next", "previous", "time", "date", "battery", "timer")) return false // the screen is in use
+        if (Match.yes(text) == false) Ways.wrong()
+        val all = Match.all_at_once(text) { s.phone.apps().map { it.name } } ?: return again(text, other)
+        if (Hub.task.value.isNotEmpty() && !all.all { it.first in SMALL || it.first in TOLD }) return false // the screen is in use
         Hub.scope.launch {
-            val t = SystemClock.uptimeMillis()
-            val said = (box ?: Tools(s, true)).at_once(act, v)
-            if (BuildConfig.DEBUG) Log.i("hand", "at once: ${SystemClock.uptimeMillis() - t} ms $act $v -> $said")
-            if (said == null) return@launch other()
-            Hub.caption.value = said
-            // what they can see for themselves needs no words
-            if (l is Thinker) l.did(text, said, loud = act in listOf("time", "date", "battery", "timer", "alarm")) else { Hub.add('h', said); s.tell_ed(said) }
-            if (act !in listOf("time", "date", "battery")) s.buzz()
+            val t = SystemClock.uptimeMillis(); val b = box ?: Tools(s, true)
+            val (tell, show) = all.partition { it.first in TOLD }
+            // an answer does not wait for an app to open
+            for (l2 in listOf(tell, show)) {
+                if (l2.isEmpty()) continue
+                val said = l2.map { (act, v) -> b.at_once(act, v) ?: return@launch other() }.joinToString(" ")
+                if (BuildConfig.DEBUG) Log.i("hand", "at once: ${SystemClock.uptimeMillis() - t} ms $l2 -> $said")
+                Hub.caption.value = said
+                // what they can see for themselves needs no words
+                if (l is Thinker) l.did(text, said, loud = l2 === tell) else { Hub.add('h', said); s.tell_ed(said) }
+            }
+            if (show.isNotEmpty()) s.buzz()
         }
         return true
     }
+    private val TOLD = listOf("time", "date", "battery", "storage", "next_alarm", "timer", "alarm")
+    private val SMALL = listOf("torch", "volume", "play", "pause", "next", "previous")
+
+    /** Asked before in the same words, so the first steps are known, see [Ways]. When they do not say it all, or fail, Claude goes on from there. */
+    private fun again(text: String, other: () -> Unit): Boolean {
+        val s = HandService.it ?: return false; val l = live
+        val w = if (Hub.task.value.isEmpty() && if (l == null) pick() == "claude" else l is Thinker) Ways.find(text) else null
+        if (w == null) { early(text); return false }
+        halted = false; idle?.cancel(); Hub.task.value = text
+        val b = box ?: Tools(s, true); val before = last_step
+        last_step = Hub.scope.launch {
+            before?.join()
+            val t = SystemClock.uptimeMillis(); val done = StringBuilder(); var r = STOPPED
+            b.way()
+            for ((name, args) in w.steps) {
+                val a = async { b.run(b.claude, name, JSONObject(args.toString())) }; doing = a
+                r = try { a.await() } catch (e: kotlinx.coroutines.CancellationException) { if (!isActive) throw e; STOPPED }
+                done.append("$name($args) -> ${r.text.substringBefore("\n\nSCREEN NOW:")}\n")
+                if (!r.ok || r.parked) break
+            }
+            b.way(); Hub.task.value = ""
+            if (BuildConfig.DEBUG) Log.i("hand", "again: ${SystemClock.uptimeMillis() - t} ms ok=${r.ok} $done${w.say}")
+            if (r === STOPPED || halted) return@launch
+            if (r.ok) Ways.used(w.key) else Ways.drop(w.key)
+            if (r.ok && w.say.isNotEmpty() && "looks the same" !in r.text) { Hub.caption.value = w.say; if (l is Thinker) l.did(text, w.say, true) else { Hub.add('h', w.say); s.tell_ed(w.say) }; return@launch }
+            fresh = "[phone] They asked this before. The first steps you chose then are done already, just now:\n$done\nSCREEN NOW:\n${r.text.substringAfter("SCREEN NOW:\n", s.hands.seen.text).take(6000)}\n\n"
+            other()
+        }
+        return true
+    }
+    @Volatile private var fresh = ""
+    /** What was done before Claude was asked, to go along with the question. */
+    fun fresh(): String? = fresh.ifEmpty { null }.also { fresh = "" }
 
     /** An app takes a second to start, and so does an answer. When the first words name it, both can happen at the same time. */
     fun early(text: String) {

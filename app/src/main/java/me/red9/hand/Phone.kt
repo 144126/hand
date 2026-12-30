@@ -82,8 +82,8 @@ class Phone(private val s: HandService) {
         early = what; early_at = SystemClock.uptimeMillis(); target = null
         return true
     }
-    /** What was opened ahead just now. */
-    val opening get() = early.takeIf { it.isNotEmpty() && SystemClock.uptimeMillis() - early_at < 5000 }
+    /** Something was opened ahead just now. */
+    val opening get() = early.isNotEmpty() && SystemClock.uptimeMillis() - early_at < 5000
     /** When this was opened ahead, if it was, and nothing else since. */
     fun ahead(what: String): Long? = early_at.takeIf { what.trim().equals(early, true) && SystemClock.uptimeMillis() - it < 20_000 && target != null && s.top_root()?.packageName == target }.also { early = "" }
 
@@ -215,6 +215,13 @@ class Phone(private val s: HandService) {
     }
 
     fun battery(): String = s.getSystemService(BatteryManager::class.java).let { "Your battery is at ${it.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)} percent${if (it.isCharging) " and charging" else ""}." }
+
+    /** The same numbers as in the settings. */
+    fun storage(): String = s.getSystemService(android.app.usage.StorageStatsManager::class.java).let { m ->
+        val all = m.getTotalBytes(android.os.storage.StorageManager.UUID_DEFAULT); val free = m.getFreeBytes(android.os.storage.StorageManager.UUID_DEFAULT)
+        "You have ${String.format(Locale.US, if (free < 10_000_000_000) "%.1f" else "%.0f", free / 1e9)} of ${all / 1_000_000_000} gigabytes left." }
+
+    fun next_alarm(): String = s.getSystemService(AlarmManager::class.java).nextAlarmClock?.triggerTime?.let { "Your next alarm is ${SimpleDateFormat("EEEE 'at' h:mm a", Locale.ENGLISH).format(Date(it))}." } ?: "No alarm is set."
 
     fun now(): String = SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", Locale.US).format(Date())
     fun model(): String = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}"

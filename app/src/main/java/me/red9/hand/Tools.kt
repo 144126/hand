@@ -84,6 +84,13 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
                 if (hold) h.hold(it) else h.tap(it)
                 if (h.settle(t, before).sig == before) h.late_change(before, if (it.kind == "link") 3000 else 700)
                 step((if (hold) "held " else "tapped ") + name(it))
+                // a switch can be slow, or refuse. what is said next has to be true
+                if (on != null && to in listOf("on", "off")) {
+                    fun state() = Match.named(it.label.substringBefore(" · "), h.seen.items.map { x -> x.label }).singleOrNull()?.let { i -> ticked(h.seen.items[i].node) }
+                    var now = state(); val end = SystemClock.uptimeMillis() + 1500
+                    while (now == on && SystemClock.uptimeMillis() < end) { delay(100); h.look(); now = state() }
+                    if (now == on) return@act screen("Tapped ${name(it)}, but it is still ${if (on) "on" else "off"}. See what is in the way.", false)
+                }
                 screen((if (hold) "Held " else "Tapped ") + name(it) + "." + if (h.seen.sig == before) " The screen looks the same as before." else "")
             }
         },
@@ -294,7 +301,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
         return when (action) {
             "time" -> "It's ${day("h:mm a")}."
             "date" -> "It's ${day("EEEE, d MMMM")}."
-            "battery" -> ph.battery()
+            "battery" -> ph.battery(); "storage" -> ph.storage(); "next_alarm" -> ph.next_alarm()
             // they can see it come up, so nobody has to wait for it to be ready
             "open" -> h.busy.withLock { if (!s.wake()) return null; val t = SystemClock.uptimeMillis(); if (ph.open(v) != null) return null; step("opened $v"); h.there(ph.target, h.seen.pkg, t); "Opened $v." }
             in GLOBAL -> if (!s.performGlobalAction(GLOBAL[action]!!)) null else if (action == "screenshot") "Screenshot taken." else "Done."
@@ -341,6 +348,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
         val (it, _) = seek(q, 3500, one = true)
         if (it != null) return@touch f(it)
         val same = Match.named(q, h.seen.items.map { x -> x.label })
+        same.singleOrNull { i -> h.seen.items[i].node?.isSelected == true }?.let { return@touch screen("“$q” is open already.") } // the tab they are on, with the same words as a title above it
         screen(if (same.size > 1) "Not done: “$q” could be ${same.take(8).joinToString { i -> "[${i + 1}]" }}. Give the number." else "Not done: “$q” is not on this screen. Choose from what is below.", false)
     }
 

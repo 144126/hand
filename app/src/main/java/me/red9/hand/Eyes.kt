@@ -25,14 +25,20 @@ class Bit(
  */
 class Eyes(private val s: HandService) {
 
-    private class Walk(val full: Rect, val ours: List<Rect>) { var count = 0; var hidden = 0; var loading = false }
+    private class Walk(val full: Rect, val ours: List<Rect>, val end: Long) { var count = 0; var hidden = 0; var loading = false; var late = false }
 
-    fun read(): Screen {
+    // every question to an app that is drawing waits for its next frame. so it is asked for many parts at a time, and may not break off
+    private val MANY = AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_DEPTH_FIRST or AccessibilityNodeInfo.FLAG_PREFETCH_UNINTERRUPTIBLE
+
+    fun read(): Screen = read(Long.MAX_VALUE)!!
+
+    /** Null when the app is too busy to be read before end. */
+    fun read(end: Long): Screen? {
         val full = s.display_box()
         val out = Page(full)
         var pkg = ""
         var keyboard = false
-        val walk = Walk(full, s.orb?.areas().orEmpty())
+        val walk = Walk(full, s.orb?.areas().orEmpty(), end)
         val covered = ArrayList<Rect>()
 
         for (w in s.windows) { // top window first
@@ -44,9 +50,11 @@ class Eyes(private val s: HandService) {
                 else -> continue // overlays, ours included
             }
             if (covered.any { it.contains(b) }) continue
-            val root = w.root ?: continue
+            val root = w.getRoot(MANY) ?: continue
             val name = root.packageName?.toString().orEmpty()
-            val bit = build(root, walk, 0) ?: continue
+            val bit = build(root, walk, 0)
+            if (walk.late) return null
+            if (bit == null) continue
             if (pkg.isEmpty()) {
                 pkg = name
                 if (name == s.packageName) out.line("APP: hand (your own app: this chat, and your settings behind the settings button. Use it like any other app, but do not type to yourself in the chat.)")
@@ -69,6 +77,7 @@ class Eyes(private val s: HandService) {
 
     private fun build(n: AccessibilityNodeInfo, walk: Walk, depth: Int, web: Int = 0): Bit? { // web: how deep inside a web page, 0 for none
         if (walk.count > 1800 || depth > 70) return null
+        if (walk.late || walk.end != Long.MAX_VALUE && android.os.SystemClock.uptimeMillis() > walk.end) { walk.late = true; return null }
         val box = Rect().also(n::getBoundsInScreen)
         // Only this node is skipped, never its children: some apps wrap visible boxes in a parent that says "invisible".
         // And anything wholly under our own caption or button counts as invisible too, though it is not.
@@ -81,7 +90,7 @@ class Eyes(private val s: HandService) {
         val range = n.rangeInfo
         if (!hidden && cls == "ProgressBar" && range == null) walk.loading = true
         val kids = ArrayList<Bit>(n.childCount)
-        for (i in 0 until n.childCount) n.getChild(i)?.let { build(it, walk, depth + 1, if (web > 0 || cls == "WebView") web + 1 else 0) }?.let(kids::add)
+        for (i in 0 until n.childCount) n.getChild(i, MANY)?.let { build(it, walk, depth + 1, if (web > 0 || cls == "WebView") web + 1 else 0) }?.let(kids::add)
         if (hidden) return if (kids.isEmpty()) null else Bit("text", "", "", "", box, false, "", null, kids)
 
         val role = n.extras?.getCharSequence("AccessibilityNodeInfo.roleDescription")?.toString().orEmpty()

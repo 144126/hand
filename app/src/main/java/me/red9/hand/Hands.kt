@@ -65,10 +65,11 @@ class Hands(private val s: HandService, private val eyes: Eyes) {
             if (!moved && spent >= 380) break
             if (spent >= (if (opened) 2500 else 1000)) break // videos and animations never go quiet
             if (moved && now >= next) {
-                val was = seen.sig; val scr = look()
-                same = if (scr.sig == was && scr.sig != old && scr.named >= 3 && !scr.loading) same + 1 else 0
+                // a glance only: in the middle of a move a real look can take seconds
+                val was = seen.sig; val scr = eyes.read(now + 120)?.also { seen = it }
+                same = if (scr != null && scr.sig == was && scr.sig != old && scr.named >= 3 && !scr.loading) same + 1 else 0
                 if (same == 2) break
-                next = SystemClock.uptimeMillis() + 60
+                next = SystemClock.uptimeMillis() + if (scr == null) 200 else 60
             }
             delay(15)
         }

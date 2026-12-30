@@ -180,11 +180,43 @@ object Match {
      * Only when the whole sentence is exactly that. Anything more, or anything unsure, is null and goes to the mind.
      */
     fun at_once(text: String, apps: () -> List<String>): Pair<String, String>? {
-        var t = text.lowercase().replace('’', '\'').replace(NOISE, " ").replace(GAP, " ").trim(' ', '.', '!', '?', ',')
-        while (true) { val was = t; t = t.replace(BEFORE, "").replace(AFTER, "").trim(' ', '.', '!', '?', ','); if (t == was) break }
+        val t = bare(text)
         AT_ONCE.firstNotNullOfOrNull { (r, act, value) -> r.matchEntire(t)?.let { act to value(it.groupValues) } }?.let { return if (it.first == "volume" || it.first == "brightness") it.takeIf { (_, v) -> (v.toIntOrNull() ?: 0) <= 100 } else it }
         return Regex("$OPEN(.+?)(?: app)?").matchEntire(t)?.let { app(it.groupValues[1], apps) }?.let { "open" to it }
     }
+
+    /** The same for several of them in one sentence: "open settings and tell me how much storage is left". All must be small, or none is done like this. */
+    fun all_at_once(text: String, apps: () -> List<String>): List<Pair<String, String>>? {
+        at_once(text, apps)?.let { return listOf(it) }
+        val parts = opening(text).split(AND).filter(String::isNotBlank)
+        return if (parts.size !in 2..4) null else parts.map { at_once(it, apps) ?: return null }
+    }
+    private val AND = Regex("\\s*,\\s*(?:and |then )*|\\s+(?:and then|and|then)\\s+")
+
+    /** Without the politeness around it. */
+    private fun bare(text: String): String {
+        var t = text.lowercase().replace('’', '\'').replace(NOISE, " ").replace(GAP, " ").trim(' ', '.', '!', '?', ',')
+        while (true) { val was = t; t = t.replace(BEFORE, "").replace(AFTER, "").trim(' ', '.', '!', '?', ','); if (t == was) return t }
+    }
+    private fun opening(text: String): String { var t = text.lowercase().replace('’', '\'').trim(); while (true) { val was = t; t = t.replace(BEFORE, "").trimStart(' ', ','); if (t == was) return t } }
+
+    /** What a request is known by, see [Ways]. Null when it means more than its words say: it hangs on the talk before it, on the screen, or on the day. */
+    fun same_again(text: String): String? = bare(text).takeIf { t -> t.length in 6..160 && ' ' in t && !HANGS.containsMatchIn(t) }
+    private val HANGS = Regex("\\b(it|its|it's|that|that's|this|these|those|them|they|he|him|his|she|her|here|there|again|same|other|another|one|ones|instead|also|too|more|next|last|latest|first|new|newest|recent|today|today's|tonight|tomorrow|yesterday|now|later|soon|morning|afternoon|evening|week|weekend|(mon|tues|wednes|thurs|fri|satur|sun)days?|yes|no|not|don't|stop)\\b")
+
+    /** Words on a button that may be pressed again without a new look at it. */
+    fun harmless(words: String) = risk("button", words, "", true) == null && !COMMITS.containsMatchIn(words)
+    private val COMMITS = Regex("\\b(send|post|share|submit|confirm|call|dial|install|update|allow|accept|agree|like|follow|unfollow|order|book|reply|publish|join|connect|pair|save|done|ok|yes|continue|start|block|report|sign|log|apply|invite|request)\\b", RegexOption.IGNORE_CASE)
+
+    /** "Turn on dark mode": the page of the settings, the name of the switch there, and on or off. */
+    fun switch(t: String): Triple<String, String, String>? {
+        val m = SWITCH.matchEntire(t)?.groupValues ?: return null
+        val to = (m[1] + m[4]).ifEmpty { if (m[5] == "enable") "on" else "off" }
+        return SWITCHES[m[2] + m[3] + m[6]]?.let { (page, name) -> Triple(page, name, to) }
+    }
+    private val SWITCH = Regex("(?:turn|switch|put) (on|off) (?:the |my )?(.+)|(?:turn|switch|put) (?:the |my )?(.+) (on|off)|(enable|disable) (?:the |my )?(.+)")
+    private val SWITCHES = mapOf("dark theme" to ("display settings" to "Dark theme"), "dark mode" to ("display settings" to "Dark theme"))
+
     private const val OPEN = "(?:open|launch|start)(?: up)? (?:the |my )?"
 
     /** Exactly one app, or a page of the settings, by its name. */
@@ -194,12 +226,11 @@ object Match {
 
     /** "Open WhatsApp and tell mum I'm late": WhatsApp, which can be on its way before the rest is even said. */
     fun first_app(text: String, apps: () -> List<String>): String? {
-        var t = text.lowercase().trim(); while (true) { val was = t; t = t.replace(BEFORE, "").trimStart(' ', ','); if (t == was) break }
-        return FIRST.matchAt(t, 0)?.let { app(it.groupValues[1], apps) }
+        return FIRST.matchAt(opening(text), 0)?.let { app(it.groupValues[1], apps) }
     }
     private val FIRST = Regex("$OPEN([^,.!?]+?)(?: app)?(?:,| and| then| to)(?:\\s|$)")
     private val NOISE = Regex("[,;]|:(?!\\d)|\\b(uh|um|uhm|erm)\\b")
-    private val BEFORE = Regex("^(hey|hi|ok|okay|yo|hand|please|just|now|and|then|can you|could you|would you|will you|i want you to|quickly|go ahead and)[\\s,]+")
+    private val BEFORE = Regex("^(hey|hi|ok|okay|yo|hand|please|just|now|and|then|can you|could you|would you|will you|i want you to|quickly|go ahead and|tell me|let me know)[\\s,]+")
     private val AFTER = Regex("\\s+(please|now|for me|thanks|thank you|quickly|real quick|right now|again)$")
     private val AT_ONCE: List<Triple<Regex, String, (List<String>) -> String>> = run {
         val light = "(?:the |my )?(?:torch|flash ?light|flash|torch ?light)"
@@ -220,7 +251,9 @@ object Match {
             of("(?:set |start )?(?:a |the )?timer (?:for )?(\\d+ (?:hours?|minutes?|mins?|seconds?|secs?)(?:(?: and)? \\d+ (?:minutes?|mins?|seconds?|secs?))?)|(?:set |start )?(?:a )?(\\d+)[ -](hour|minute|second) timer", "timer") { it[1].ifEmpty { "${it[2]} ${it[3]}s" } },
             // only with am or pm: 7:30 alone could be either
             of("(?:set |create )?(?:an |the |my )?alarm (?:for |at )?(\\d{1,2}(?:[:.]\\d{2})? ?[ap]\\.?m\\.?)|wake me (?:up )?at (\\d{1,2}(?:[:.]\\d{2})? ?[ap]\\.?m\\.?)", "alarm") { it.drop(1).first(String::isNotEmpty) },
-            of("what time is it|what's the time|what is the time|tell me the time|the time", "time"), of("what's the date|what is the date|what day is it|what's today's date|what is today's date|what is today|what day is today", "date"),
+            of("what time is it|what's the time|what is the time|the time", "time"), of("what's the date|what is the date|what day is it|what's today's date|what is today's date|what is today|what day is today", "date"),
+            of("(?:how much|what is|what's) (?:the |my )?(?:free |phone )?(?:storage|space|memory space)(?: space)?(?: is| do i have| have i got)?(?: still)?(?: left| free| available| remaining)?(?: on (?:my|the) phone)?|(?:storage|space) left", "storage"),
+            of("(?:when is|when's|what is|what's|what time is) (?:the |my )?next alarm", "next_alarm"),
             of("(?:what is|what's|how is|how's) (?:the |my )?battery(?: at| level| like| percentage)?|how much battery (?:do i have|is there)(?: left)?|how much battery(?: is)? left|battery(?: level| percentage)?|(?:what is|what's) (?:the |my )?(?:phone's )?battery (?:level|percentage|at)", "battery"),
         )
     }

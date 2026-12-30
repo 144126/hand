@@ -81,6 +81,7 @@ object Memory {
     fun save(text: String, kind: Char = 'f', replaces: Long? = null): Long {
         val t = text.replace(Regex("\\s+"), " ").trim().take(540)
         if (t.isEmpty()) return 0
+        if (kind != 'a') Ways.clear()
         val same = read("lower(t) = lower(?)", t).firstOrNull()
         val id = same?.id ?: db.insert("n", null, ContentValues().apply { put("c", System.currentTimeMillis()); put("k", kind.toString()); put("t", t) })
         if (replaces != null && replaces != id) { db.execSQL("UPDATE n SET x = ? WHERE i = ?", arrayOf(System.currentTimeMillis(), replaces)); near.drop(replaces) }
@@ -95,8 +96,8 @@ object Memory {
         save("$head ${how.take(160)}" + if (way.isEmpty()) "" else " Way: ${way.take(160)}", 'a', old?.id)
     }
 
-    fun forget(id: Long) = (db.delete("n", "i = ?", arrayOf(id.toString())) > 0).also { near.drop(id) }
-    fun clear() { near.clear(); db.delete("n", null, null) }
+    fun forget(id: Long): Boolean = (db.delete("n", "i = ?", arrayOf(id.toString())) > 0).also { near.drop(id); Ways.clear() }
+    fun clear() { near.clear(); Ways.clear(); db.delete("n", null, null) }
     fun count() = db.rawQuery("SELECT count(*) FROM n WHERE x = 0", null).use { it.moveToFirst(); it.getInt(0) }
 
     /** Works out the meaning of notes that do not have one yet. */

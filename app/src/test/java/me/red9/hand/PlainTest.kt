@@ -94,6 +94,23 @@ class PlainTest {
         for (t in listOf("open whatsapp", "open whatsapp an", "don't open whatsapp and wait", "open the door and leave", "tell mum to open whatsapp and call me", "open youtube or whatsapp and wait", "")) assertNull(t, Match.first_app(t, apps))
     }
 
+    @Test fun several_small_things_in_one_sentence() {
+        val apps = { listOf("WhatsApp", "Clock", "Black and White", "Spotify") }
+        assertEquals(listOf("open" to "settings", "storage" to ""), Match.all_at_once("Open settings and tell me how much storage is left.", apps))
+        assertEquals(listOf("torch" to "on", "volume" to "50", "time" to ""), Match.all_at_once("hey hand, turn the torch on, set the volume to 50 and then tell me the time", apps))
+        assertEquals(listOf("open" to "Black and White"), Match.all_at_once("open black and white", apps))
+        for (t in listOf("how much storage do i have left", "how much space is left on my phone", "what's my storage")) assertEquals(t, listOf("storage" to ""), Match.all_at_once(t, apps))
+        for (t in listOf("turn the torch on and off", "open whatsapp and tell mum i'm late", "open settings and turn on hotspot", "tell mum the time", "how much storage does whatsapp use")) assertNull(t, Match.all_at_once(t, apps))
+    }
+
+    @Test fun only_requests_that_stand_alone_are_done_again() {
+        assertEquals("open youtube and go to subscriptions", Match.same_again("Hey, can you open YouTube and go to subscriptions please?"))
+        for (t in listOf("turn it off", "do that again", "open the other one", "open my calendar for tomorrow", "open the latest email", "no", "yes")) assertNull(t, Match.same_again(t))
+        for (l in listOf("Dark theme", "Connected devices", "Network & internet", "Subscriptions")) assertTrue(l, Match.harmless(l))
+        for (l in listOf("Send", "Pay now", "Delete", "Reset options", "Follow", "Call", "Post", "$4.99")) assertFalse(l, Match.harmless(l))
+        assertEquals(Triple("display settings", "Dark theme", "on"), Match.switch("turn on dark mode")); assertEquals(Triple("display settings", "Dark theme", "off"), Match.switch("turn the dark theme off")); assertNull(Match.switch("turn on the oven"))
+    }
+
     @Test fun a_price_on_a_button_means_money() {
         for (l in listOf("$20", "₦5,000", "Get $4.99", "4.99 €", "$9.99/month", "red PAY $20 button")) assertEquals(l, 'm', Match.risk("button", l, "open the shop"))
         for (l in listOf("the big green button in the middle at the bottom of the shop page that says pay", "green $4.99 button with a coin on it")) assertEquals(l, 'm', Match.risk("button", l, "open the shop", true))

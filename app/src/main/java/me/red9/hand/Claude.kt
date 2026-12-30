@@ -314,7 +314,7 @@ object Claude {
                     "content_block_stop" -> line?.text_over()
                 }
             }
-            "assistant" -> if (m.isNull("parent_tool_use_id")) m.getJSONObject("message").getJSONArray("content").let { c -> for (i in 0 until c.length()) c.getJSONObject(i).let { if (it.optString("type") == "tool_use") brief(it.getString("name"), it.optJSONObject("input") ?: JSONObject())?.let(Voice::step) } }
+            "assistant" -> if (m.isNull("parent_tool_use_id")) m.getJSONObject("message").getJSONArray("content").let { c -> for (i in 0 until c.length()) c.getJSONObject(i).let { if (it.optString("type") == "tool_use" && !it.getString("name").startsWith("mcp__hand")) line?.other(); if (it.optString("type") == "tool_use") brief(it.getString("name"), it.optJSONObject("input") ?: JSONObject())?.let(Voice::step) } }
             "rate_limit_event" -> m.optJSONObject("rate_limit_info")?.let { if (it.optString("status") == "rejected") off_until = it.optLong("resetsAt") * 1000 }
             "result" -> if (m.optBoolean("is_error") && sub == "success") line?.failed(m.optString("result"))
         }
@@ -443,9 +443,9 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
 
     override fun hear(pcm: ByteArray) { ears?.hear(pcm) }
     override fun quiet() { ears?.quiet() }
-    override fun stop() { hush(); Claude.stop() }
+    override fun stop() { plan = null; hush(); Claude.stop() }
     override fun know(text: String) = false
-    override fun result(id: String, name: String, out: Out) { steps.remove(id)?.invoke(out) }
+    override fun result(id: String, name: String, out: Out) { plan?.let { if (!out.ok || out.parked) it.bad = true; if (HEARD in out.text) it.told = true }; steps.remove(id)?.invoke(out) }
 
     @Synchronized private fun hush() { ears?.hush(); queue.clear(); unsaid.clear(); saying = null; text.setLength(0); hold = false; deaf = true }
 
@@ -459,7 +459,11 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
             if (news.isNotEmpty()) { s.append("[phone] Done at once by the phone, without you:\n").append(news).append("\n"); news = "" }
             if (cut.isNotEmpty()) { s.append(cut).append("\n"); cut = "" }
         }
-        if (from_ed) { val n = notes(text); s.append(around()).append(n()); last = text; answered = false }
+        if (from_ed) {
+            val alone = pics.isEmpty() && !r.busy
+            val n = notes(text); val f = Voice.fresh(); s.append(f ?: around()).append(n()); last = text; answered = false
+            plan = if (alone && f == null && !placed && !facts) Plan(text) else null
+        }
         s.append(text)
         val talking = r.busy && !r.working
         if (talking) hush() // it is only talking: drop that and listen. in the middle of work it hears this before its next step
@@ -470,26 +474,43 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
 
     /** What the long memory has about this comes along by itself: looking it up would cost a whole round of thinking. */
     private fun notes(text: String): () -> String {
+        facts = false
         if (Match.words(text).size < 2) return { "" }
         val t = SystemClock.uptimeMillis()
         val job = CompletableFuture.supplyAsync { Memory.ask(text, 3) }
         return {
             val l = runCatching { job.get(maxOf(1, 150 + t - SystemClock.uptimeMillis()), TimeUnit.MILLISECONDS) }.getOrDefault(emptyList()).filter { known.add(it.id) } // a slow phone does not wait: claude can still look it up
             if (BuildConfig.DEBUG) Log.i("hand", "claude: ${l.size} notes in ${SystemClock.uptimeMillis() - t} ms")
+            facts = l.any { it.kind != 'a' }
             if (l.isEmpty()) "" else "[phone] From your long memory, maybe useful:\n${l.joinToString("\n")}\n\n"
         }
     }
     private val known = HashSet<Long>()
+    private var placed = false // it was told what is on the screen
+    private var facts = false // the last notes had more in them than old jobs
+
+    /** The first answer to a request, on its way to [Ways]. */
+    private class Plan(val words: String) { val steps = ArrayList<Pair<String, JSONObject>>(); var turn = -1; var more = false; var bad = false; var told = false }
+    @Volatile private var plan: Plan? = null
+    /** Claude does something of its own, like a web search. */
+    fun other() { plan?.let { if (it.turn < 0) plan = null else it.more = true } }
+    private fun keep() {
+        val p = plan?.takeIf { it.steps.isNotEmpty() } ?: return
+        plan = null
+        if (!p.bad) Ways.learn(p.words, p.steps, if (p.told && !p.more) p.steps.last().second.optString("say") else "")
+    }
 
     /** Where they are, so "answer that" needs no extra step to look. Only when it is a new screen and not hand itself. */
     private fun around(): String {
         val s = HandService.it ?: return ""
         val time = java.text.SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", java.util.Locale.ENGLISH).format(java.util.Date())
+        placed = false
         if (run?.working == true) return "[phone] $time\n"
-        s.phone.opening?.let { return "[phone] $time. $it is opening already.\n\n" }
+        if (s.phone.opening) return "[phone] $time\n\n" // nothing to see yet. claude is not told: it would stop to look, and not plan
         // an app that is busy keeps us waiting for its answer, for seconds even
         val x = runCatching { CompletableFuture.supplyAsync { s.hands.look() }.get(200, TimeUnit.MILLISECONDS) }.getOrNull() ?: return "[phone] $time\n\n"
         val own = x.pkg == s.packageName || "launcher" in x.pkg
+        placed = !own
         val t = if (own || x.sig.toString() == seen) "" else { seen = x.sig.toString(); "\nSCREEN NOW:\n${x.text.take(3500)}" }
         return "[phone] $time, in ${if (own) "no app" else s.app_name(x.pkg)}$t\n\n"
     }
@@ -559,11 +580,12 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
     }
 
     /** Whether all of it is over: thinking, doing and talking. */
-    fun settle() { Hub.scope.launch { if (!busy) Voice.settled(this@Thinker) } }
+    fun settle() { Hub.scope.launch { if (!busy) { keep(); Voice.settled(this@Thinker) } } }
 
     fun step(id: String, name: String, args: JSONObject, turn: Int, give: (Out) -> Unit) {
         answered = true; steps[id] = give
         val first = turn != did; did = turn
+        plan?.let { if (it.turn < 0) it.turn = turn; if (it.turn == turn) it.steps += name to JSONObject(args.toString()) else it.more = true }
         Voice.tool(this, id, name, args, first)
     }
 

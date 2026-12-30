@@ -54,6 +54,7 @@ So a model only has to say `tap(3)`. Every tool answers with what happened, the 
 | `Claude.kt` | Claude Code on the phone: getting it, signing in, running it, and the live voice made of it and its ears |
 | `Own.kt`, `native/` | the ears and mouth that need nobody else: Claude Code's dictation in a hidden terminal, and Phonon |
 | `Match.kt` | small rules with no AI: what is risky to tap, what can be done at once, which line is meant |
+| `Ways.kt` | the first steps of jobs that were done before |
 | `Worker.kt` | the second model, only when it is switched on |
 | `Orb.kt` | everything that floats |
 | `MainActivity.kt`, `Ui.kt` | the app itself, and its look |
@@ -78,10 +79,12 @@ It signs in on Claude's own page in your browser; the sign-in is kept by Claude 
 
 **Fast.** Every answer from Claude takes about a second, so hand saves on answers, not on milliseconds:
 
-- Small things never go to Claude (`Match.at_once`), only a whole sentence that is exactly one of them.
+- Small things never go to Claude (`Match.all_at_once`): a sentence that is nothing but those, like "open settings and tell me how much storage is left".
+- What was asked before in the same words is done again without asking (`Ways.kt`). Only Claude's first answer is kept, the one it gives before it sees a screen, and only when it was the same twice. The steps go through the same tools and checks as ever. Whatever sends, pays, deletes or calls someone is never repeated like this. When a step does not fit any more, or you say no, it is forgotten and Claude takes over.
 - `phone("open", "network settings", then="Hotspot > Use hotspot=on", say="Your hotspot is on.")` is a whole job in one answer. Things on a screen that is not open yet are named by their words. A switch says which way it should end up, so it is never flipped the wrong way.
 - `say` on the last step is spoken the moment the step works, without asking Claude again.
 - What the long memory knows about a request comes along with it, and so does the way the same job was done last time.
+- The screen is asked for many parts at a time, and not at all while it is still moving: an app that is drawing answers one question per frame.
 - A line to Claude is dialled the moment you start to talk or type (`Door`).
 - "Open WhatsApp and tell mum …": WhatsApp starts as soon as those first words are heard, while you are still talking and Claude has yet to think (`Voice.early`).
 
