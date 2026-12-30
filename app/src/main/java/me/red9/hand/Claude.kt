@@ -154,10 +154,11 @@ object Claude {
 
     // ---- its ears, see OwnEars ----
 
-    /** Where the second one lives: an empty folder it trusts, with a "rec" program in it that gives it hand's sound. */
+    /** Where the second one lives: an empty folder it trusts, with a "rec" program in it (also under the name "sox") that gives it hand's sound. */
     fun ears_dir(): File {
         val d = File(dir, "ears").apply { mkdirs() }.canonicalFile; home.mkdirs() // the name claude code will know it by
-        val rec = File(d, "rec"); rec.delete(); android.system.Os.symlink(File(App.it.applicationInfo.nativeLibraryDir, "librec.so").path, rec.path)
+        // it asks for both names before it will record, though it only ever records with rec
+        for (n in arrayOf("rec", "sox")) File(d, n).let { it.delete(); android.system.Os.symlink(File(App.it.applicationInfo.nativeLibraryDir, "librec.so").path, it.path) }
         // it has been welcomed already: nobody is there to press enter on its first screens
         val f = File(home, ".claude.json"); val c = runCatching { JSONObject(f.readText()) }.getOrElse { JSONObject() }
         val all = c.optJSONObject("projects") ?: JSONObject().also { c.put("projects", it) }
@@ -622,7 +623,7 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
 
     // ---- ears and mouth ----
 
-    fun ears_ready() { fails = 0; up(); next() }
+    fun ears_ready() { if (!own) fails = 0; up(); next() } // its own ears can be up and still hear nothing: only words count
     @Synchronized private fun up() { if (!ready && run != null && (!loud || ears?.ready == true)) Hub.scope.launch { Voice.joined(this@Thinker) } }
     fun read() { synchronized(this) { saying = null }; next() }
     fun ears_lost(e: Ears, code: Int, why: String) {
@@ -630,7 +631,7 @@ class Thinker(private var loud: Boolean) : Live(sees = true) {
         val was = e.ready
         e.close()
         synchronized(this) { saying?.let(queue::addFirst); saying = null; hold = false }
-        if (++fails > (if (own) 2 else 5) || !was && fails > 1 && code in 400..499) {
+        if (++fails > (if (own) 1 else 5) || !was && fails > 1 && code in 400..499) {
             val t = why.ifEmpty { "error $code" }.take(160)
             if (!own || Cfg.phonic_key.isEmpty()) return Voice.give_up(this, if (own) listOf("claude") else listOf("claude", "phonic"), if (own) "claude code's ears: $t" else "phonic: $t", if (answered) "" else last)
             own = false; fails = 0; Hub.note("claude code's ears: $t. phonic listens for now.")

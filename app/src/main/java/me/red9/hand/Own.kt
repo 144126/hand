@@ -170,11 +170,13 @@ class OwnEars private constructor() : Ears {
 
         // starting takes seconds, so after a call they stay up for a while, deaf, with the microphone's end closed
         private var spare: OwnEars? = null
+        private var taken: OwnEars? = null // in a call right now
+        private var count = 0
         private var rest: Job? = null
-        @Synchronized fun of(l: Thinker): OwnEars { rest?.cancel(); val e = spare?.takeUnless { it.dead } ?: OwnEars(); spare = null; e.up = l; return e }
-        @Synchronized private fun keep(e: OwnEars) { if (spare !== e) spare?.end(); spare = e; rest?.cancel(); rest = Hub.scope.launch { delay(10 * 60_000); synchronized(OwnEars) { spare?.end(); spare = null } } }
-        /** A call may be coming. */
-        @Synchronized fun warm() { if (spare?.dead != false) { val e = OwnEars(); keep(e); e.open() } }
+        @Synchronized fun of(l: Thinker): OwnEars { rest?.cancel(); val e = spare?.takeUnless { it.dead } ?: OwnEars(); spare = null; taken = e; e.up = l; return e }
+        @Synchronized private fun keep(e: OwnEars) { if (taken === e) taken = null; if (spare !== e) spare?.end(); spare = e; rest?.cancel(); rest = Hub.scope.launch { delay(10 * 60_000); synchronized(OwnEars) { spare?.end(); spare = null } } }
+        /** A call may be coming. During one, a second pair would only take room. */
+        @Synchronized fun warm() { if (taken?.dead != false && spare?.dead != false) { val e = OwnEars(); keep(e); e.open() } }
     }
 
     @Volatile override var ready = false; private set
@@ -182,6 +184,7 @@ class OwnEars private constructor() : Ears {
     @Volatile private var dead = false
     @Volatile private var begun = false
     private var pid = 0
+    private var pipe: File? = null
     @Volatile private var mic: FileDescriptor? = null
     @Volatile private var keys: FileOutputStream? = null
     private val glass = Glass()
@@ -219,7 +222,8 @@ class OwnEars private constructor() : Ears {
             val t = SystemClock.uptimeMillis()
             try {
                 val dir = Claude.ears_dir()
-                val pipe = File(dir, "mic"); pipe.delete(); Os.mkfifo(pipe.path, 384)
+                val pipe = File(dir, "mic${synchronized(OwnEars) { ++count }}"); pipe.delete() // each its own: one that starts must never take the sound of another
+                this.pipe = pipe; Os.mkfifo(pipe.path, 384)
                 mic = Os.open(pipe.path, OsConstants.O_RDWR or OsConstants.O_NONBLOCK, 0)
                 val (args, vars) = Claude.ears_command(dir, pipe)
                 val (p, f) = Native.terminal(args.toTypedArray(), vars.map { "${it.key}=${it.value}" }.toTypedArray(), dir.path)
@@ -251,7 +255,7 @@ class OwnEars private constructor() : Ears {
         Hub.scope.launch { delay(120); if (up == null) stop(SystemClock.uptimeMillis()) } // after the last bit of sound
     }
 
-    @Synchronized private fun end() { dead = true; ready = false; val p = pid; val m = mic; pid = 0; mic = null; thread { if (p > 0) Native.end(p); m?.let { runCatching { Os.close(it) } } } }
+    @Synchronized private fun end() { dead = true; ready = false; val p = pid; val m = mic; pid = 0; mic = null; pipe?.delete(); thread { if (p > 0) Native.end(p); m?.let { runCatching { Os.close(it) } } } }
 
     private fun press(k: String) { runCatching { keys?.write(k.toByteArray()) } }
 
@@ -284,8 +288,8 @@ class OwnEars private constructor() : Ears {
             if ((again || loud >= 2) && !rec && t - stopped_at > 150) start(t)
         } else {
             pour()
-            if (rec) tries = 0
-            else if (t - pressed_at > 3500) { if (++tries > 3) return gone(glass.last()); log("the key again. ${glass.all()}"); start(t) } // the key was missed, or it has stopped by itself
+            if (rec) { if (t - pressed_at > 1500) tries = 0 } // it says so for a moment even when it cannot record
+            else if (t - pressed_at > 3500) { if (++tries > 1) return gone(glass.last()); log("the key again. ${glass.all()}"); start(t) } // the key was missed, or it has stopped by itself
             listen(t, up)
             if (seen.isEmpty() && t - maxOf(voice_at, pressed_at) > 40_000) { log("nobody talks"); stop(t) } // so no sound leaves the phone
         }
