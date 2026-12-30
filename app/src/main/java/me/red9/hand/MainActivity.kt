@@ -355,9 +355,11 @@ class MainActivity : Activity() {
                             say("your browser opens claude's own page. hand never sees your password. it takes the account that is signed in there, so for another one switch on that page first.")
                         }
                         else -> {
-                            if (busy.isNotEmpty()) { say(busy); col.addView(Ui.button(c, "sign in again") { Claude.sign_in { url -> runOnUiThread { browse(url) } } }.at(top = 12)) } else say("ready. a change here starts with the next call.")
-                            if (Claude.account.isNotEmpty()) say("signed in as ${Claude.account}")
-                            if (busy != "signing out") col.addView(Ui.button(c, "sign out, or use another account", false) { Voice.end(); Claude.sign_out() }.at(top = 12))
+                            val all = Claude.logins()
+                            choice("claude account", Cfg.claude_who, all.map { Ui.Option(it.id, it.name, if (it.off_until > System.currentTimeMillis()) "used up until " + java.text.SimpleDateFormat("EEE h:mm a", java.util.Locale.ENGLISH).format(java.util.Date(it.off_until)) else "") } + Ui.Option("+", "add another account", "sign in to it, this one stays")) { if (it == "+") Claude.sign_in { url -> runOnUiThread { browse(url) } } else { Claude.use(it); thinker() } }
+                            if (all.size > 1) say("\"switch claude account\", typed or said, does it too.")
+                            if (busy.isNotEmpty()) { say(busy); if (busy != "signing out") { say("claude's page takes the account your browser is signed in to. for another one, switch there first."); col.addView(Ui.button(c, "open the page again") { Claude.sign_in { url -> runOnUiThread { browse(url) } } }.at(top = 12)) } } else say("ready. a change here starts with the next call.")
+                            if (busy != "signing out") col.addView(Ui.button(c, "sign out of this account", false) { Voice.end(); Claude.sign_out() }.at(top = 12))
                             if (OwnEars.able) choice("ears and voice", Cfg.ears, few("claude" to "claude code hears, this phone speaks. english, no key", "phonic" to "other languages, needs a phonic key")) { Cfg.ears = it; thinker() }
                             if (OwnEars.able && Cfg.ears == "claude") choice("voice", Cfg.own_voice, Phonon.VOICES.map { Ui.Option(it, it.lowercase()) }) { Cfg.own_voice = it }.also { say("the voice is phonon by gradium, cc by-nc 4.0.") }
                             else if (Cfg.phonic_key.isEmpty()) say("to talk out loud it needs a phonic key. typing works without one.")

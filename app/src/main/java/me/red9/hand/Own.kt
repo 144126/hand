@@ -174,7 +174,9 @@ class OwnEars private constructor() : Ears {
         private var count = 0
         private var rest: Job? = null
         @Synchronized fun of(l: Thinker): OwnEars { rest?.cancel(); val e = spare?.takeUnless { it.dead } ?: OwnEars(); spare = null; taken = e; e.up = l; return e }
-        @Synchronized private fun keep(e: OwnEars) { if (taken === e) taken = null; if (spare !== e) spare?.end(); spare = e; rest?.cancel(); rest = Hub.scope.launch { delay(10 * 60_000); synchronized(OwnEars) { spare?.end(); spare = null } } }
+        @Synchronized private fun keep(e: OwnEars) { if (taken === e) taken = null; if (e.old) return e.end(); if (spare !== e) spare?.end(); spare = e; rest?.cancel(); rest = Hub.scope.launch { delay(10 * 60_000); synchronized(OwnEars) { spare?.end(); spare = null } } }
+        /** They belong to one account. For another one, new ones. */
+        @Synchronized fun moved() { spare?.end(); spare = null; taken?.old = true }
         /** A call may be coming. During one, a second pair would only take room. */
         @Synchronized fun warm() { if (taken?.dead != false && spare?.dead != false) { val e = OwnEars(); keep(e); e.open() } }
     }
@@ -182,6 +184,7 @@ class OwnEars private constructor() : Ears {
     @Volatile override var ready = false; private set
     @Volatile private var up: Thinker? = null // who listens to us. nobody: we hear nothing
     @Volatile private var dead = false
+    @Volatile private var old = false // the account has changed since
     @Volatile private var begun = false
     private var pid = 0
     private var pipe: File? = null

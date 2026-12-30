@@ -99,6 +99,7 @@ class PlainTest {
         assertEquals(listOf("open" to "settings", "storage" to ""), Match.all_at_once("Open settings and tell me how much storage is left.", apps))
         assertEquals(listOf("torch" to "on", "volume" to "50", "time" to ""), Match.all_at_once("hey hand, turn the torch on, set the volume to 50 and then tell me the time", apps))
         assertEquals(listOf("open" to "Black and White"), Match.all_at_once("open black and white", apps))
+        for (t in listOf("switch claude account", "switch to my other claude account", "switch claude")) assertEquals(t, listOf("claude_account" to ""), Match.all_at_once(t, apps))
         for (t in listOf("how much storage do i have left", "how much space is left on my phone", "what's my storage")) assertEquals(t, listOf("storage" to ""), Match.all_at_once(t, apps))
         for (t in listOf("turn the torch on and off", "open whatsapp and tell mum i'm late", "open settings and turn on hotspot", "tell mum the time", "how much storage does whatsapp use")) assertNull(t, Match.all_at_once(t, apps))
     }

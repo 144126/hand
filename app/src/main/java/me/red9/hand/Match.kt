@@ -248,6 +248,7 @@ object Match {
             of("mute|mute $sound|mute (?:the |my )?phone", "volume") { "mute" },
             of("(?:set |turn |put )?(?:the |my )?(?:screen )?brightness (?:up |down )?(?:to |at )?(\\d{1,3})(?: ?%| percent)?", "brightness") { it[1] }, of("(?:set |turn |put )?(?:the |my )?(?:screen )?brightness (?:up )?(?:to )?(?:the )?(?:full|max|maximum)|(?:full|max|maximum) brightness", "brightness") { "100" },
             of("go home|home|(?:go to |show )?(?:the |my )?home screen", "home"), of("go back|back", "back"), of("(?:show |open )?(?:the |my )?recent apps|recents", "recents"),
+            of("(?:switch|change) (?:to )?(?:the |my )?(?:other |next )?claude(?: code)?(?: account| login)?", "claude_account"),
             of("lock (?:the |my )?(?:phone|screen)", "lock"), of("(?:take a |take )?(?:screenshot|screen shot)", "screenshot"),
             of("pause|pause $song|stop $song", "pause"), of("resume|play|resume $song|unpause", "play"),
             of("next|(?:play (?:the )?)?next (?:song|track|one|video)|skip|skip (?:the |this )?(?:song|track|one)", "next"), of("(?:play (?:the )?)?(?:previous|last) (?:song|track|one|video)", "previous"),

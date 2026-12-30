@@ -325,6 +325,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
             "battery" -> ph.battery(); "storage" -> ph.storage(); "next_alarm" -> ph.next_alarm()
             // they can see it come up, so nobody has to wait for it to be ready
             "open" -> h.busy.withLock { if (!s.wake()) return null; val t = SystemClock.uptimeMillis(); if (ph.open(v) != null) return null; step("opened $v"); h.there(ph.target, h.seen.pkg, t); "Opened $v." }
+            "claude_account" -> Claude.next()?.let { "Claude now uses $it." } ?: "There is only one Claude account here. You can add another in my settings."
             in GLOBAL -> if (!s.performGlobalAction(GLOBAL[action]!!)) null else if (action == "screenshot") "Screenshot taken." else "Done."
             else -> phone_do(action, v).takeIf { it.ok }?.text?.substringBefore("\n\n")?.takeUnless { t -> t.startsWith("Pressed") || t.startsWith("The clock app was asked") || t.startsWith("The torch is busy") || t.startsWith("This phone has no") }
                 ?.let { t -> if (action == "alarm") "Alarm set for $v." else t }

@@ -75,6 +75,7 @@ object Cfg {
     var claude_effort by S("low")
     var ears by S("claude") // what hears and speaks for it: claude code's own ears with a voice on the phone, or "phonic"
     var own_voice by S("Tilly")
+    var claude_who by S("home") // the account in use: the name of its folder
     var claude_session by S("") // the talk to go on with
     var claude_at by S("") // it knows everything up to here
 

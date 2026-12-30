@@ -49,17 +49,18 @@ object Claude {
     }
 
     private val dir by lazy { File(Hub.dir, "claude") }
-    private val home get() = File(dir, "home")
+    private val home get() = File(dir, Cfg.claude_who)
     private val bin: File? get() = dir.listFiles { f -> f.name[0].isDigit() }?.maxByOrNull { it.lastModified() }
 
     /** False on the few phones that only run 32-bit apps. */
     val fits = make != null
     val here get() = bin != null
-    val signed get() = File(home, ".claude/.credentials.json").exists()
+    val signed get() = signed(home)
     val on get() = Cfg.claude && signed && here && System.currentTimeMillis() > off_until
 
     /** The plan ran out: until then the live voice thinks for itself. */
-    @Volatile var off_until = 0L
+    var off_until: Long get() = outs[Cfg.claude_who] ?: 0; set(v) { outs[Cfg.claude_who] = v }
+    private val outs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     // ---- getting it ----
 
@@ -134,25 +135,41 @@ object Claude {
         new.renameTo(File(dir, VERSION)); tgz.delete()
     }
 
-    /** The account it uses, so they can tell which one it is. */
-    val account get() = runCatching { JSONObject(File(home, ".claude.json").readText()).getJSONObject("oauthAccount").getString("emailAddress") }.getOrDefault("")
+    // ---- the accounts. each has a home folder of its own, so none can disturb the sign-in of another ----
 
-    /** Only the sign-in goes, claude code itself stays. The next account starts its own talk; what was said before comes along from [Past]. */
+    class Login(val id: String, val name: String, val off_until: Long)
+    private fun signed(at: File) = File(at, ".claude/.credentials.json").exists()
+    private fun mail(at: File) = runCatching { JSONObject(File(at, ".claude.json").readText()).getJSONObject("oauthAccount").getString("emailAddress") }.getOrDefault("")
+    fun logins(): List<Login> = dir.listFiles { f -> f.name.startsWith("home") && signed(f) }.orEmpty().sortedBy { it.name }.mapIndexed { i, f -> Login(f.name, mail(f).ifEmpty { "account ${i + 1}" }, outs[f.name] ?: 0) }
+
+    /** Another account goes on from here, also in the middle of a call or a job. The new one is told what was said before. */
+    @Synchronized fun use(id: String) {
+        if (id == Cfg.claude_who || !signed(File(dir, id))) return
+        Cfg.claude_who = id; Cfg.claude_session = ""; Cfg.claude_at = ""; Cfg.claude = true; Cfg.helper = false
+        halt(); OwnEars.moved()
+        Hub.scope.launch(Dispatchers.IO) { Voice.swap(); warm() }
+    }
+    /** The one after this in the list. Its name, or null when there is no other. */
+    fun next(): String? { val l = logins(); val n = l.getOrNull((l.indexOfFirst { it.id == Cfg.claude_who } + 1) % maxOf(1, l.size))?.takeIf { it.id != Cfg.claude_who } ?: return null; use(n.id); return n.name }
+
+    /** Only this sign-in goes, claude code itself and the other accounts stay. */
     @Synchronized fun sign_out() {
         if (job?.isActive == true) return
-        signing?.destroy(); signing = null; halt(); Cfg.claude_session = ""; off_until = 0; state.value = "signing out"
+        signing?.destroy(); signing = null; halt(); OwnEars.moved(); state.value = "signing out"
+        val old = home
         job = Hub.scope.launch(Dispatchers.IO) {
-            runCatching { command("auth", "logout").redirectErrorStream(true).start().run { outputStream.close(); if (!waitFor(15, java.util.concurrent.TimeUnit.SECONDS)) destroy() } }
-            File(home, ".claude/.credentials.json").delete(); state.value = ""
+            runCatching { command("auth", "logout", at = old).redirectErrorStream(true).start().run { outputStream.close(); if (!waitFor(15, java.util.concurrent.TimeUnit.SECONDS)) destroy() } }
+            old.deleteRecursively(); outs.remove(old.name); Cfg.claude_session = ""; Cfg.claude_at = ""
+            Cfg.claude_who = logins().firstOrNull()?.id ?: "home"; state.value = ""
         }
     }
 
     /** Takes it off the phone, sign-in and all. */
-    @Synchronized fun remove() { job?.cancel(); halt(); Cfg.claude = false; Cfg.claude_session = ""; dir.deleteRecursively(); state.value = "" }
+    @Synchronized fun remove() { job?.cancel(); halt(); OwnEars.moved(); Cfg.claude = false; Cfg.claude_session = ""; Cfg.claude_who = "home"; dir.deleteRecursively(); state.value = "" }
 
-    fun command(vararg a: String): ProcessBuilder {
+    fun command(vararg a: String, at: File = home): ProcessBuilder {
         val lib = HandService.it?.applicationInfo?.nativeLibraryDir ?: App.it.applicationInfo.nativeLibraryDir
-        val tmp = File(dir, "tmp").apply { mkdirs() }; home.mkdirs(); val work = File(dir, "work").apply { mkdirs() }
+        val tmp = File(dir, "tmp").apply { mkdirs() }; at.mkdirs(); val work = File(dir, "work").apply { mkdirs() }
         val shim = File(lib, "libshim.so").takeIf { it.exists() }?.let { listOf("--preload", it.path) }.orEmpty()
         val how = mapOf("CLAUDE_CODE_MAX_RETRIES" to "3", "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS" to "1", "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS" to "0", "CLAUDE_CODE_DISABLE_ARTIFACT" to "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY" to "1", "DISABLE_UPDATES" to "1",
             // no copies of files it changes, no made-up titles for talks nobody sees; and its small jobs, like reading a web page, go to sonnet too
@@ -160,7 +177,7 @@ object Claude {
         // test builds: a claude on the computer, reached through adb reverse, so no sign-in has to be on the test phone
         if (BuildConfig.DEBUG && File(dir, "far").exists()) return ProcessBuilder("/system/bin/sh", "-c", "(printf '%s\\n' \"$1\"; cat) | toybox nc 127.0.0.1 7788", "far", JSONObject().put("args", JSONArray(a.toList())).put("env", JSONObject(how)).toString()).directory(work)
         return ProcessBuilder(listOf("$lib/libmusl.so") + shim + (bin?.path ?: throw IOException("claude code is not on this phone")) + a).directory(work).apply {
-            environment().putAll(how + mapOf("HOME" to home.path, "TMPDIR" to tmp.path, "CLAUDE_CODE_TMPDIR" to tmp.path, "TZ" to java.util.TimeZone.getDefault().id, "LANG" to "C.UTF-8",
+            environment().putAll(how + mapOf("HOME" to at.path, "TMPDIR" to tmp.path, "CLAUDE_CODE_TMPDIR" to tmp.path, "TZ" to java.util.TimeZone.getDefault().id, "LANG" to "C.UTF-8",
                 "HTTPS_PROXY" to Door.url, "HTTP_PROXY" to Door.url, "CLAUDE_CODE_PROXY_RESOLVES_HOSTS" to "1"))
         }
     }
@@ -198,12 +215,14 @@ object Claude {
     val TALK = arrayOf("-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose")
     fun asks(id: String, what: JSONObject) = JSONObject().put("type", "control_request").put("request_id", id).put("request", what).toString() + "\n"
 
-    /** Claude Code makes the link and waits for the browser itself. We only open the page, on claude's own site. */
+    /** Claude Code makes the link and waits for the browser itself. We only open the page, on claude's own site. With one account signed in already, this adds another. */
     @Synchronized fun sign_in(open: (String) -> Unit) {
         signing?.destroy()
+        val at = if (signed) File(dir, "home-${System.currentTimeMillis()}") else home
+        dir.listFiles { f -> f.name.startsWith("home") && f != home && !signed(f) }?.forEach { it.deleteRecursively() } // tries that came to nothing
         state.value = "opening your browser"
         Hub.scope.launch(Dispatchers.IO) {
-            val p = try { command(*TALK).redirectErrorStream(true).start() } catch (e: IOException) { state.value = "stopped: ${e.message}"; return@launch }
+            val p = try { command(*TALK, at = at).redirectErrorStream(true).start() } catch (e: IOException) { state.value = "stopped: ${e.message}"; return@launch }
             signing = p
             val limit = launch { delay(10 * 60_000); p.destroy() }
             try {
@@ -219,9 +238,12 @@ object Claude {
                     if (r.optString("request_id") == "c") break
                 }
                 if (p !== signing) return@launch // a newer try is on
-                if (signed) { Cfg.claude = true; Cfg.helper = false; off_until = 0 }
-                state.value = if (signed) "" else "not signed in: $why. tap to try again."
-            } catch (e: IOException) { if (p === signing) state.value = if (signed) "" else "not signed in: ${e.message}. tap to try again." }
+                if (signed(at)) {
+                    dir.listFiles { f -> f.name.startsWith("home") && f != at && mail(f).let { it.isNotEmpty() && it == mail(at) } }?.forEach { outs.remove(it.name); it.deleteRecursively() } // the same one again
+                    Cfg.claude = true; Cfg.helper = false; outs.remove(at.name); if (at != home) use(at.name)
+                }
+                state.value = if (signed(at)) "" else "not signed in: $why. tap to try again."
+            } catch (e: IOException) { if (p === signing) state.value = if (signed(at)) "" else "not signed in: ${e.message}. tap to try again." }
             finally { limit.cancel(); p.destroy() }
         }
     }
@@ -278,7 +300,7 @@ object Claude {
     private fun user(t: String) = JSONObject().put("type", "user").put("message", JSONObject().put("role", "user").put("content", t)).toString() + "\n"
 
     @Synchronized private fun start(): Run {
-        val made = listOf(Cfg.claude_model, Cfg.claude_effort, Cfg.owner, Cfg.facts, Environment.isExternalStorageManager(), Skills.stamp()).joinToString("|")
+        val made = listOf(Cfg.claude_who, Cfg.claude_model, Cfg.claude_effort, Cfg.owner, Cfg.facts, Environment.isExternalStorageManager(), Skills.stamp()).joinToString("|")
         run?.let { if (it.p.isAlive && (it.made == made || it.busy)) return it }
         halt()
         val s = HandService.it ?: throw IOException("hand cannot use the screen yet")
