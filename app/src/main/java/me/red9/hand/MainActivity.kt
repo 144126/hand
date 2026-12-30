@@ -455,7 +455,8 @@ class MainActivity : Activity() {
         ui.launch { Link.code.collect { if (in_settings && (desk.isAttachedToWindow || desk.childCount == 0)) desk() } }
 
         val kept = Memory.count()
-        col.addView(Ui.text(c, if (kept == 0) "it saves what matters by itself. ask it what it remembers, or tell it to forget something." else "$kept memories. ask it what it remembers, or tell it to forget something.", 14, Ui.QUIET).at(top = 12))
+        title("memory")
+        col.addView(Ui.text(c, if (kept == 0) "it saves what matters by itself. ask it what it remembers, or tell it to forget something." else "$kept memories. ask it what it remembers, or tell it to forget something.", 14, Ui.QUIET))
         var certain = false
         if (kept > 0) col.addView(Ui.button(c, "forget everything", false) { }.apply { pressable { if (!certain) { certain = true; text = "tap again to forget it all"; background = Ui.round(c, Ui.RED, Ui.PILL) } else { Memory.clear(); text = "forgotten"; certain = false; background = Ui.round(c, Ui.LIFT, Ui.PILL) } } }.at(top = 12))
 
