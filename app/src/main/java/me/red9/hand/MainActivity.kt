@@ -77,7 +77,7 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); shared(i); if (i.getBooleanExtra("settings", false) && !in_settings) show_settings() }
     // counted, because a second copy of this page starts before the first one stops
-    override fun onStart() { super.onStart(); Hub.app_open.value = ++open > 0; if (Cfg.helper) Brain.warm() else Claude.warm() }
+    override fun onStart() { super.onStart(); Update.check(); Hub.app_open.value = ++open > 0; if (Cfg.helper) Brain.warm() else Claude.warm() }
     override fun onStop() { Hub.app_open.value = --open > 0; super.onStop() }
     override fun onResume() { super.onResume(); if (!in_settings) setup() }
     override fun onDestroy() { ui.cancel(); super.onDestroy() }
@@ -176,7 +176,15 @@ class MainActivity : Activity() {
                 if (a.yes_no) Ui.row(this@MainActivity, Ui.button(this@MainActivity, "no", false) { Hub.typed("no") }.at(0, weight = 1f), Ui.button(this@MainActivity, "yes") { Hub.typed("yes") }.at(0, weight = 1f, start = 8)).at(top = 12)
                 else Ui.text(this@MainActivity, "type your answer below", 14, Ui.QUIET).at(top = 6)).apply { background = Ui.round(context, Ui.RAISED, Ui.PANEL); val p = dp(context, 16); setPadding(p, p, p, p) }.at())
         } }
-        return Ui.column(this, head.at(), steps.at(), middle.at(h = 0, weight = 1f), asking.at(), files.at(start = 20, end = 20), type.at(), foot.at())
+        val news = Ui.column(this).apply { setPadding(dp(context, 20), 0, dp(context, 20), dp(context, 12)) }
+        val about = Ui.text(this, "", 14, Ui.QUIET)
+        ui.launch { Update.state.collect { about.text = it.ifEmpty { "you have ${BuildConfig.VERSION_NAME}" } } }
+        ui.launch { Update.new.collect { n ->
+            news.removeAllViews(); (about.parent as? ViewGroup)?.removeView(about)
+            if (n != null) news.addView(Ui.row(this@MainActivity, Ui.column(this@MainActivity, Ui.text(this@MainActivity, "hand ${n.name} is out", 16, bold = true), about.at(top = 3)).at(0, weight = 1f, end = 8), Ui.button(this@MainActivity, "update") { Update.go(this@MainActivity) }.at(WRAP_CONTENT))
+                .apply { background = Ui.round(context, Ui.RAISED, Ui.PANEL); val p = dp(context, 12); setPadding(dp(context, 16), p, p, p) }.at())
+        } }
+        return Ui.column(this, head.at(), news.at(), steps.at(), middle.at(h = 0, weight = 1f), asking.at(), files.at(start = 20, end = 20), type.at(), foot.at())
     }
 
     private fun examples() = Ui.column(this, Ui.text(this, "try one", 14, Ui.QUIET).at(bottom = 8)).apply {

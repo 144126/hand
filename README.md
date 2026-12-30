@@ -56,6 +56,7 @@ So a model only has to say `tap(3)`. Every tool answers with what happened, the 
 | `Match.kt` | small rules with no AI: what is risky to tap, what can be done at once, which line is meant |
 | `Ways.kt` | the first steps of jobs that were done before |
 | `Worker.kt` | the second model, only when it is switched on |
+| `Update.kt` | looks for a newer hand and installs it |
 | `Orb.kt` | everything that floats |
 | `MainActivity.kt`, `Ui.kt` | the app itself, and its look |
 
@@ -101,7 +102,7 @@ It signs in on Claude's own page in your browser; the sign-in is kept by Claude 
 
 ## Get it
 
-[fdroid.red9.me/hand](https://fdroid.red9.me/hand). Through F-Droid, updates come by themselves. Most real phones still block the accessibility switch until you allow it once, see "First run" below. `~/i/fdroid/publish` puts a new version there.
+[fdroid.red9.me/hand](https://fdroid.red9.me/hand). Through F-Droid, updates come by themselves, but hours later. hand also looks for a new version itself each time it is opened (`Update.kt`) and installs it when you tap update. Most real phones still block the accessibility switch until you allow it once, see "First run" below. `~/i/fdroid/publish` puts a new version there.
 
 ## Build
 

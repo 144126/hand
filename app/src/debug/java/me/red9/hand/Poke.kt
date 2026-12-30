@@ -71,6 +71,7 @@ class Poke : BroadcastReceiver() {
         }
         i.getStringExtra("claude")?.let { Cfg.claude = it == "1" }
         i.getStringExtra("solo")?.let { Cfg.helper = it != "1" }
+        i.getStringExtra("from")?.let { Update.from = it; Update.check() }
         i.getStringExtra("voice")?.let { Cfg.voice = it }
         i.getStringExtra("effort")?.let { Cfg.brain_effort = it }
         i.getStringExtra("gemini_model")?.let { Cfg.gemini_model = it }

@@ -19,8 +19,8 @@ android {
         applicationId = "me.red9.hand"
         minSdk = 33
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.7"
+        versionCode = 9
+        versionName = "1.8"
         for (k in keys) buildConfigField("String", k, "\"\"")
     }
     signingConfigs {
@@ -30,7 +30,8 @@ android {
         }
     }
     buildTypes {
-        debug { if (project.hasProperty("mini")) { isMinifyEnabled = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") } // as small and quick as a release, but with the test hooks
+        debug { if (project.hasProperty("real")) signingConfig = signingConfigs.findByName("release") // goes over the installed app on a real phone, nothing is lost
+            if (project.hasProperty("mini")) { isMinifyEnabled = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") } // as small and quick as a release, but with the test hooks
             for (k in keys) buildConfigField("String", k, "\"${local.getProperty(k, "")}\"") }
         release {
             isMinifyEnabled = true
