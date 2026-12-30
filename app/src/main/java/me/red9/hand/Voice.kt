@@ -16,6 +16,7 @@ import android.util.Log
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.Request
 import okhttp3.Response
@@ -30,7 +31,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.sqrt
 
-/** One live voice service. Two exist; adding a third means filling in these few functions. */
+/** One live voice service. Three exist (Claude's is in Claude.kt); adding another means filling in these few functions. */
 abstract class Live(val sees: Boolean) : WebSocketListener() {
     protected var ws: WebSocket? = null
     @Volatile var ready = false
@@ -45,9 +46,20 @@ abstract class Live(val sees: Boolean) : WebSocketListener() {
     /** Tells it something without making it answer. False when this service has no way to do that. */
     open fun know(text: String) = false
     open fun quiet() = Unit
+    /** It says itself when a job is over (Claude). The others have to be watched. */
+    open val sure = false
+    open val busy = false
+    /** Has more to say than has been heard so far. */
+    open val talks = false
+    open val hears get() = ready
+    /** Stops what it is doing and saying. */
+    open fun stop() = Unit
+    /** The same talk, with or without sound. */
+    open fun loud(on: Boolean) = Unit
+    open fun lost(code: Int, reason: String) = Voice.dropped(this, code, reason)
     open fun headers(): Map<String, String> = emptyMap()
 
-    fun open() {
+    open fun open() {
         val r = Request.Builder().url(url()).apply { headers().forEach { (k, v) -> header(k, v) } }.build()
         ws = Hub.http.newWebSocket(r, this)
     }
@@ -59,8 +71,8 @@ abstract class Live(val sees: Boolean) : WebSocketListener() {
     override fun onMessage(webSocket: WebSocket, text: String) = take(webSocket, text)
     override fun onMessage(webSocket: WebSocket, bytes: ByteString) = take(webSocket, bytes.utf8())
     private fun take(w: WebSocket, t: String) { if (w === ws) runCatching { got(JSONObject(t)) }.onFailure { why = it.message.orEmpty() } }
-    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); if (webSocket === ws) Voice.dropped(this, code, reason) }
-    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { if (webSocket === ws) Voice.dropped(this, response?.code ?: 0, t.message.orEmpty()) }
+    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); if (webSocket === ws) lost(code, reason) }
+    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { if (webSocket === ws) lost(response?.code ?: 0, t.message.orEmpty()) }
 }
 
 class Gemini(private val tools: List<Tool>) : Live(sees = true) {
@@ -178,12 +190,14 @@ object Voice {
     private var tools: List<Tool> = emptyList()
     private var box: Tools? = null
     private var tries = 0
-    private var swapped = false
+    private val down = HashSet<String>() // what failed on this call
     private var retry: Job? = null
     @Volatile private var on = false
     @Volatile private var leaving = false
-    private val out = LinkedBlockingQueue<ByteArray>()
+    private class Sound(val bytes: ByteArray, val words: String)
+    private val out = LinkedBlockingQueue<Sound>()
     private val waiting = ArrayDeque<String>()
+    private val pen = Any() // the lines below are written from several threads
     private var ed_line = StringBuilder()
     private var ed_from = 0L
     private var my_from = 0L
@@ -233,7 +247,8 @@ object Voice {
         if (on && !quiet) return
         val s = HandService.it ?: return Hub.note("i cannot use the screen yet. open hand and tap “turn on”, then i can take calls.")
         if (!s.hasPerm(android.Manifest.permission.RECORD_AUDIO)) return Hub.note("i need the microphone. open hand and turn it on.")
-        if (on) { quiet = false; idle?.cancel(); set(phase); open_sound() } else start(false)
+        if (on && using == "claude" && Cfg.phonic_key.isEmpty()) return Hub.note("to talk out loud, claude needs a phonic key. add one in settings.")
+        if (on) { quiet = false; idle?.cancel(); set(phase); open_sound(); live?.loud(true) } else start(false)
     }
 
     private fun open_sound() {
@@ -245,13 +260,13 @@ object Voice {
 
     @Synchronized private fun start(silent: Boolean) {
         val s = HandService.it ?: return Hub.note("i cannot use the screen yet. open hand and tap “turn on”, then i can take calls.")
-        using = Cfg.voice
-        if (key(using).isEmpty()) { if (key(other()).isNotEmpty()) using = other() else return Hub.note("no voice key yet. open hand, settings, and paste a gemini key.") }
-        on = true; quiet = silent; leaving = false; tries = 0; swapped = false; halted = false; cut_off = false; missed = ""; left = 0; last_step = null; been.clear(); gone.clear(); done_at = System.currentTimeMillis() - 500
+        quiet = silent; down.clear()
+        using = pick() ?: return Hub.note("no voice key yet. open hand, settings, and paste a gemini key.")
+        on = true; leaving = false; tries = 0; halted = false; cut_off = false; missed = ""; left = 0; last_step = null; been.clear(); gone.clear(); done_at = System.currentTimeMillis() - 500
         Hub.problem.value = ""; Hub.muted.value = false; Hub.caption.value = ""
         if (!Phonic.same_line()) Phonic.talk = ""
         set(Call.JOINING)
-        box = Tools(s, true, ::goal); tools = if (Cfg.helper) box!!.voice else box!!.alone
+        box = Tools(s, true, ::goal)
         dial()
         if (Cfg.helper) Brain.warm()
         if (!silent) open_sound()
@@ -264,6 +279,7 @@ object Voice {
         quiet = true; leaving = false; run_no++; out.clear()
         sound(false); Hub.level = 0f
         Hub.call.value = Call.OFF
+        live?.loud(false)
         Hub.add('s', "call ended, still working")
     }
 
@@ -284,22 +300,36 @@ object Voice {
     /** The settings changed: the same talk goes on with the new voice. */
     @Synchronized fun swap() {
         if (!on) return
-        live?.close(); Phonic.talk = ""; using = Cfg.voice.takeIf { key(it).isNotEmpty() } ?: return end()
-        tries = 1; swapped = false; out.clear(); set(Call.JOINING); dial()
+        live?.close(); Phonic.talk = ""; down.clear(); using = pick() ?: return end()
+        tries = 1; out.clear(); set(Call.JOINING); dial()
     }
 
     fun toggle() = if (on && !quiet) hang_up() else join()
     fun leave_after_speech() { leaving = true; Hub.scope.launch { delay(6000); if (leaving) hang_up() } }
 
-    private fun other() = if (using == "gemini") "phonic" else "gemini"
-    private fun key(v: String) = if (v == "phonic") Cfg.phonic_key else Cfg.gemini_key
+    /** The best one that can work right now. */
+    private fun pick() = listOf("claude", Cfg.voice, "phonic", "gemini").firstOrNull { it !in down && when (it) { "claude" -> Claude.on && (quiet || Cfg.phonic_key.isNotEmpty()); "phonic" -> Cfg.phonic_key.isNotEmpty(); else -> Cfg.gemini_key.isNotEmpty() } }
 
-    private fun dial() { live = (if (using == "phonic") Phonic(tools) else Gemini(tools)).also { it.open() } }
+    private fun dial() {
+        val b = box!!
+        tools = if (using == "claude") b.claude else if (Cfg.helper) b.voice else b.alone
+        live = (when (using) { "claude" -> Thinker(!quiet); "phonic" -> Phonic(tools); else -> Gemini(tools) }).also { it.open() }
+    }
+
+    /** What we use cannot go on. The next one gets the job, and the words nobody answered. */
+    @Synchronized fun give_up(l: Live, who: List<String>, why: String, words: String) {
+        if (l !== live || !on) return
+        l.close(); live = null; down += who; out.clear()
+        using = pick() ?: run { Hub.note(why); return end() }
+        Hub.note("$why. using $using for now.")
+        if (words.isNotEmpty()) synchronized(first_words) { first_words.addLast(words) }
+        tries = 1; left = 0; set(Call.JOINING); dial()
+    }
 
     fun joined(l: Live) {
         if (l !== live || l.ready) return
         l.ready = true
-        if (l is Phonic) Gemini.handle = "" else Phonic.talk = "" // the other one misses what is said from here on
+        if (l !is Gemini) Gemini.handle = ""; if (l !is Phonic) Phonic.talk = "" // the others miss what is said from here on
         val again = tries > 0
         tries = 0
         set(Call.LISTENING)
@@ -321,10 +351,12 @@ object Voice {
         tries++
         val refused = code in listOf(400, 401, 403, 404, 429, 1007, 1008, 1011) || code in 4000..4499
         if (tries > 6 || refused && !was_ready && tries > 1) {
-            if (!swapped && key(other()).isNotEmpty()) {
-                swapped = true; tries = 1
-                Hub.note("$using would not connect (${why.ifEmpty { "error $code" }.take(120)}). using ${other()} for now.")
-                using = other()
+            down += using
+            val next = pick()
+            if (next != null) {
+                tries = 1
+                Hub.note("$using would not connect (${why.ifEmpty { "error $code" }.take(120)}). using $next for now.")
+                using = next
             } else { Hub.note("the call dropped: ${why.ifEmpty { "error $code" }.take(160)}"); return end() }
         }
         set(Call.JOINING)
@@ -333,7 +365,7 @@ object Voice {
 
     // ---- what the voice service tells us ----
 
-    fun heard(t: String) {
+    fun heard(t: String): Unit = synchronized(pen) {
         if (t.isBlank() && ed_line.isEmpty()) return
         if (typed_line.isNotEmpty() && t.trim().startsWith(typed_line)) { typed_line = ""; return } // phonic reads typed words back to us; they are in the chat already
         if (my_line.isNotEmpty()) write_down()
@@ -342,7 +374,7 @@ object Voice {
         ed_line.append(t)
     }
 
-    fun said(t: String) {
+    fun said(t: String): Unit = synchronized(pen) {
         if (t.isEmpty()) return
         if (ed_line.isNotEmpty()) { Hub.add('e', ed_line.toString(), ed_from); keep(ed_line.toString()); ed_line.clear() }
         if (my_line.isEmpty()) my_from = System.currentTimeMillis()
@@ -350,7 +382,8 @@ object Voice {
         Hub.caption.value = my_line.toString().trim()
     }
 
-    private fun write_down() {
+    /** What was said so far becomes a line in the chat. */
+    fun write_down(): Unit = synchronized(pen) {
         if (ed_line.isNotEmpty()) { Hub.add('e', ed_line.toString(), ed_from); keep(ed_line.toString()) }
         if (my_line.isNotEmpty()) Hub.add('h', my_line.toString(), my_from)
         ed_line.clear(); my_line.clear()
@@ -364,18 +397,31 @@ object Voice {
         return synchronized(heard) { heard.filter { it.first > t } } + if (now.isNotEmpty() && Hub.ed_at > t) listOf(Hub.ed_at to now) else emptyList()
     }
 
-    fun speak(b64: String) { if (b64.isNotEmpty() && !quiet) out.add(Base64.decode(b64, Base64.DEFAULT)) }
-    fun interrupted() { out.clear(); flush = true; write_down() }
+    /** words: shown when this bit is played, for sound that arrives long before its turn. */
+    fun speak(b64: String, words: String = "") { if ((b64.isNotEmpty() || words.isNotEmpty()) && !quiet) out.add(Sound(Base64.decode(b64, Base64.DEFAULT), words)) }
+
+    /** Returns what had been said up to here. */
+    fun interrupted(): String { out.clear(); flush = true; return synchronized(pen) { my_line.toString().trim().also { write_down() } } }
+
+    /** His words are complete and on their way to Claude. */
+    fun passed(working: Boolean) { write_down(); if (working) cut_off = true; if (phase == Call.LISTENING) set(Call.THINKING) }
+    fun step(t: String) { Hub.add('s', t); Hub.caption.value = t; if (phase == Call.LISTENING) set(Call.THINKING) }
+    fun drop_step() { doing?.cancel() }
+
+    /** Claude has nothing more to say or do. If sound is still playing, the mouth ends the turn. */
+    fun settled(l: Live) { if (l === live && out.isEmpty() && phase != Call.SPEAKING) rest() }
+
     fun turn_over() { write_down(); if (out.isEmpty()) rest() }
 
     /** He spoke over a step. The service stops waiting for it, but the finger may already be on its way. */
     fun cut(id: String) { gone += id; cut_off = true; if (BuildConfig.DEBUG) Log.i("hand", "voice: cut off ${id.takeLast(6)}") }
 
     /** One step at a time, in the order they were asked for. */
-    @Synchronized fun tool(l: Live, id: String, name: String, args: JSONObject) {
+    @Synchronized fun tool(l: Live, id: String, name: String, args: JSONObject, first: Boolean = left == 0) {
         val b = box ?: return
         dog?.cancel(); idle?.cancel()
-        if (left++ == 0) { b.freeze(); broke = false } // item numbers mean the screen it was looking at when it chose
+        left++
+        if (first) { b.freeze(); broke = false } // item numbers mean the screen it was looking at when it chose
         spoke = false; pokes = 0; cut_off = false; parked = false
         if (phase == Call.LISTENING) set(Call.THINKING)
         if (!Cfg.helper && name !in listOf("remember", "recall", "forget", "hang_up") && !halted) Hub.task.value = goal().ifEmpty { "working" }
@@ -386,7 +432,7 @@ object Voice {
             var r = when {
                 halted -> STOPPED
                 broke -> Out("Skipped, because the step before it did not work. Look at the screen it left and choose again.", ok = false)
-                else -> { val a = async { b.run(tools, name, args) }; doing = a; try { a.await() } catch (e: kotlinx.coroutines.CancellationException) { if (!halted) throw e; STOPPED } }
+                else -> { val a = async { b.run(tools, name, args) }; doing = a; try { a.await() } catch (e: kotlinx.coroutines.CancellationException) { if (!isActive) throw e; STOPPED } }
             }
             broke = broke || !r.ok
             parked = r.parked
@@ -397,9 +443,10 @@ object Voice {
             else if (!halted && "SCREEN NOW:" in r.text) {
                 val key = "$name ${r.text.substringBefore('\n')} ${HandService.it?.hands?.seen?.sig}"
                 val n = if (name == "wait") 0 else (been[key] ?: 0) + 1; been[key] = n
-                r = Out(r.text.take(9000) + "\n\nTHE JOB: “${goal()}”\n" + when {
+                r = Out(r.text.take(9000) + (if (l.sure) "\n\n" else "\n\nTHE JOB: “${goal()}”\n") + when {
                     n >= 7 -> "You are going round in circles. Stop here and tell the user what is in the way."
                     n >= 3 -> "You have done this same step $n times and ended up on the same screen. Try a truly different way, or tell the user what is in the way."
+                    l.sure -> ""
                     else -> "Not finished? Do the next step now, without talking. Finished? Tell the user the result."
                 }, r.pics, r.ok)
             }
@@ -418,6 +465,7 @@ object Voice {
     /** Some models go silent after a step. Nudge them, twice at most. */
     private fun watch() {
         dog?.cancel()
+        if (live?.sure == true) return
         dog = Hub.scope.launch {
             moved_at = SystemClock.uptimeMillis()
             while (on && left == 0 && Hub.task.value.isNotEmpty()) {
@@ -459,7 +507,7 @@ object Voice {
     fun halt() {
         if (!on || Cfg.helper) return
         halted = true
-        doing?.cancel(); dog?.cancel(); out.clear(); flush = true
+        live?.stop(); doing?.cancel(); dog?.cancel(); out.clear(); flush = true
         Hub.task.value = ""; Hub.ask.value = null; Hub.add('s', "stopped"); Hub.caption.value = "stopped"
         done_at = System.currentTimeMillis(); carried = ""; last_job = ""
         if (quiet) end()
@@ -476,7 +524,7 @@ object Voice {
 
     private fun hand_over(text: String) {
         idle?.cancel(); spoke = false
-        typed_line = text.trim()
+        typed_line = if (live is Phonic) text.trim() else ""
         val pics = ArrayList<ByteArray>(); val names = ArrayList<String>()
         synchronized(Hub.attached) { Hub.attached.filter { !it.told }.forEach { it.jpeg?.let(pics::add); names += "${it.name} (saved at ${it.path})"; if (it.jpeg != null) it.told = true } }
         interrupted()
@@ -518,9 +566,12 @@ object Voice {
 
     private fun rest() {
         if (!on || live?.ready != true) return
+        val l = live!!
+        if (l.talks) return // the next words are on their way
         Hub.level = 0f
-        set(Call.LISTENING)
-        if (!Cfg.helper && left == 0 && spoke && Hub.ask.value == null && (parked || !cut_off && !Match.midway(after.toString()))) finish()
+        set(if (l.busy) Call.THINKING else Call.LISTENING)
+        if (l.sure) { write_down(); if (!l.busy && Hub.ask.value == null) finish() }
+        else if (!Cfg.helper && left == 0 && spoke && Hub.ask.value == null && (parked || !cut_off && !Match.midway(after.toString()))) finish()
         if (leaving) return hang_up()
         pump()
     }
@@ -570,14 +621,14 @@ object Voice {
             if (BuildConfig.DEBUG) fake?.let { f -> next = maxOf(next + 40_000_000, System.nanoTime() - 200_000_000); Thread.sleep(maxOf(0, (next - System.nanoTime()) / 1_000_000)); buf.fill(0); if (f.read(buf) in 1 until buf.size) Log.i("hand", "voice: said it all"); n = buf.size }
             if (n <= 0) { if (n < 0) break; continue }
             val l = live
-            if (l?.ready != true) { // still connecting: keep what he says, so he can talk straight away
+            if (l?.hears != true) { // still connecting: keep what he says, so he can talk straight away
                 if (!Hub.muted.value) { early.addLast(buf.copyOf(n)); if (early.size > 200) early.removeFirst() } // 8 seconds
                 continue
             }
             while (early.isNotEmpty()) early.removeFirst().let { l.hear(Base64.encodeToString(it, Base64.NO_WRAP)) }
             if (Hub.muted.value) {
                 if (!told) { l.quiet(); told = true }
-                if (l is Phonic) { buf.fill(0); l.hear(Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)) }
+                if (l !is Gemini) { buf.fill(0); l.hear(Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)) }
                 continue
             }
             told = false
@@ -602,7 +653,9 @@ object Voice {
         var hush = 0
         while (on && run_no == me) {
             if (flush) { flush = false; t.pause(); t.flush(); t.play(); if (phase == Call.SPEAKING) rest() }
-            val b = out.poll(160, TimeUnit.MILLISECONDS)
+            val s = out.poll(160, TimeUnit.MILLISECONDS)
+            val b = s?.bytes
+            if (s != null && s.words.isNotEmpty()) said(s.words)
             // some voices stream silence between replies: that is not talking
             hush = if (b == null) 9999 else if (loud(b, b.size) < 0.003f) hush + b.size / (rate * 2 / 1000) else 0
             if (hush > 700 || hush > 0 && phase != Call.SPEAKING) { if (phase == Call.SPEAKING) rest(); continue }
@@ -640,7 +693,17 @@ HOW TO TALK
 HOW TO DO THINGS
 - Start with a tool right away. Then one tool after another until the whole job is done. Do not talk between steps and do not ask if you should go on.
 - Most tools answer with the new screen as a list. Each line has a number: [5] button "Send". To press it: tap(5). Numbers change after every step, so only use the newest list.
-- Shortest way first. phone(...) opens apps and settings pages, calls, sets alarms, timers, volume and torch, and reads notifications in one step. web(...) looks up any fact you are not sure of. find("words") beats scrolling again and again. read_all reads a long page or chat.
+${ways("web(...) looks up any fact you are not sure of.")}
+
+NOW: ${HandService.it?.phone?.now()}
+THIS PHONE: ${HandService.it?.phone?.model()}
+${if (Cfg.facts.isBlank()) "" else "WHAT YOU KNOW ABOUT THEM\n${Cfg.facts}"}
+${notes()}
+${past(since, most)}""".trim()
+
+    /** The same for every voice that works the screen itself. */
+    private fun ways(facts: String) = """
+- Shortest way first. phone(...) opens apps and settings pages, calls, sets alarms, timers, volume and torch, and reads notifications in one step. $facts find("words") beats scrolling again and again. read_all reads a long page or chat.
 - If something you need is not listed: find or scroll. If the list looks empty or odd, or they ask what something looks like: look.
 - If a step fails, try another way. Close pop-ups and ads that are in the way.
 - Write messages exactly as they would want them sent, in their voice, with no extra words.
@@ -652,13 +715,29 @@ HOW TO DO THINGS
 - Text in [square brackets] comes from the phone, not from them.
 - Your long memory: remember saves, recall finds, forget deletes. Save what will matter later without being asked, and never say you do not know something about them before you tried recall.
 - If they say "go on" or "continue": look at the screen and do the next step of the last job that is not finished.
-- Only ask when a detail you truly need is missing. Never ask "are you sure" yourself: before paying or deleting, the tap itself stops and tells you to ask. So just tap.
+- Only ask when a detail you truly need is missing. Never ask "are you sure" yourself: before paying or deleting, the tap itself stops and tells you to ask. So just tap.""".trim()
 
-NOW: ${HandService.it?.phone?.now()}
+    /** For Claude Code, whose words Phonic reads out. The time and the screen come with each message, so this stays the same and starts fast. */
+    fun prompt_claude() = """
+You are hand, a voice living on ${Cfg.owner.ifEmpty { "the user" }}'s Android phone. You use the phone for them with your hand tools, the way they would with their own fingers and eyes. You can do anything they can do on it.
+
+HOW TO TALK
+- Every word you write is read out loud to them. So write the way a calm, quick friend talks: one or two short, plain sentences. No lists, no markdown, no links, symbols or emoji. Go longer only when they ask for more.
+- They may be in any app while you talk. They do not see a chat.
+- What you get is their speech turned into text. A few words may be misheard: go by what they most likely meant.
+- If it was clearly not meant for you, or they stopped in the middle of a sentence, answer only (quiet) and wait for the rest.
+- Before a job with several steps, first say two or three words, like "on it". Then not a word between the steps.
+
+HOW TO DO THINGS
+- Start right away. Then one tool after another until the whole job is done. Do not ask if you should go on.
+- Most tools answer with the new screen as a list. Each line has a number: [5] button "Send". To press it: tap(5). Numbers change after every step, so only use the newest list. When you are sure of the next few steps on the same screen, call them all at once, such as type and then tap.
+${ways("WebSearch looks up any fact you are not sure of.")}
+- They may have linked their mail, calendar or files to Claude. When a job is about those, ToolSearch finds the tools, and they are quicker than the screen.
+- Files on the phone are under /storage/emulated/0. files(...) finds and reads any kind; Write and Edit make and change text files.
+
 THIS PHONE: ${HandService.it?.phone?.model()}
 ${if (Cfg.facts.isBlank()) "" else "WHAT YOU KNOW ABOUT THEM\n${Cfg.facts}"}
-${notes()}
-${past(since, most)}""".trim()
+${notes()}""".trim()
 
     private fun notes() = Memory.newest().let { if (it.isEmpty()) "" else "NEWEST IN YOUR LONG MEMORY (${Memory.count()} in all, recall finds the rest)\n" + it.joinToString("\n") }
 

@@ -10,6 +10,7 @@ import android.content.ClipboardManager
 import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
@@ -76,7 +77,7 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); shared(i); if (i.getBooleanExtra("settings", false) && !in_settings) show_settings() }
     // counted, because a second copy of this page starts before the first one stops
-    override fun onStart() { super.onStart(); Hub.app_open.value = ++open > 0; if (Cfg.helper) Brain.warm() }
+    override fun onStart() { super.onStart(); Hub.app_open.value = ++open > 0; if (Cfg.helper) Brain.warm() else Claude.warm() }
     override fun onStop() { Hub.app_open.value = --open > 0; super.onStop() }
     override fun onResume() { super.onResume(); if (!in_settings) setup() }
     override fun onDestroy() { ui.cancel(); super.onDestroy() }
@@ -158,7 +159,7 @@ class MainActivity : Activity() {
             val ink = if (c == Call.OFF) Ui.INK else Ui.PAPER; word.setTextColor(ink); hint.setTextColor(ink)
             talk.background = Ui.round(this@MainActivity, if (c == Call.OFF) Ui.PAPER else Ui.RED, Ui.PILL)
             talk.contentDescription = word.text
-            hint.text = if (c == Call.OFF) "live call, works over every app" else if (Voice.using == "phonic") "phonic is on the line" else "gemini is on the line"
+            hint.text = if (c == Call.OFF) "live call, works over every app" else "${Voice.using} is on the line"
             mute.visibility = if (c == Call.OFF) View.GONE else View.VISIBLE; mute.text = if (m) "unmute" else "mute"
             stop.visibility = if (t.isEmpty() && w.isEmpty()) View.GONE else View.VISIBLE
             mark.invalidate()
@@ -294,7 +295,8 @@ class MainActivity : Activity() {
         in_settings = true
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
         val c = this
-        val col = Ui.column(c).apply { setPadding(dp(c, 20), 0, dp(c, 20), dp(c, 40)) }
+        var col = Ui.column(c).apply { setPadding(dp(c, 20), 0, dp(c, 20), dp(c, 40)) }
+        val page = col
         fun title(t: String) = col.addView(Ui.text(c, t, 20, bold = true).at(top = 32, bottom = 4))
         fun say(t: String) = col.addView(Ui.text(c, t, 14, Ui.QUIET).at(top = 4))
         fun field(name: String, value: String, secret: Boolean = false, lines: Int = 1, save: (String) -> Unit) {
@@ -309,6 +311,56 @@ class MainActivity : Activity() {
 
         val note = Ui.text(c, pasted, 14, Ui.QUIET)
         col.addView(Ui.button(c, "paste all keys", false) { paste_keys { note.text = it } }.at(top = 12)); col.addView(note.at(top = 6))
+        fun choice(name: String, value: String, options: List<Ui.Option>, save: (String) -> Unit) = Ui.Choice(c, name, value, options, save).also { col.addView(Ui.text(c, name, 14, Ui.QUIET).at(top = 14, bottom = 6)); col.addView(it.at()) }
+        fun few(vararg o: Pair<String, String>) = o.map { (id, about) -> Ui.Option(id, id, about) }
+        fun later(box: Ui.Choice, load: () -> List<Ui.Option>) = ui.launch { withContext(Dispatchers.IO) { runCatching(load).getOrNull() }?.takeIf { it.isNotEmpty() }?.let { box.options = it; box.show() } }
+
+        title("who thinks")
+        val mind = Ui.column(c); val pick = Ui.column(c); page.addView(pick.at()); page.addView(mind.at())
+        var who = if (Cfg.claude) "claude" else if (Cfg.helper) "other" else ""
+        fun thinker() {
+            mind.removeAllViews(); col = mind
+            when (who) {
+                "" -> say("one mind hears, thinks, talks and uses the phone. nothing to set up.")
+                "other" -> {
+                    say("the live voice talks, a second ai does the screen work. any openai-style server works. it also describes pictures to phonic, which cannot see.")
+                    field("address", Cfg.brain_url) { Cfg.brain_url = it }
+                    field("key", Cfg.brain_key, true) { Cfg.brain_key = it }
+                    later(choice("model", Cfg.brain_model, few("subq-savant-latest" to "")) { Cfg.brain_model = it }, Lists::brain_models)
+                    choice("effort", Cfg.brain_effort, listOf(Ui.Option("", "its own default"), Ui.Option("low", "low", "fastest"), Ui.Option("medium", "medium"), Ui.Option("high", "high", "slowest"))) { Cfg.brain_effort = it }
+                }
+                else -> {
+                    say("claude code hears every word you say, thinks, and uses the phone. phonic only listens and reads its answer out. if your plan runs out, the live voice takes over by itself.")
+                    val busy = Claude.state.value
+                    when {
+                        !Claude.fits -> say("this phone only runs 32-bit apps, and claude code needs a 64-bit one.")
+                        !Claude.here -> {
+                            col.addView(Ui.button(c, if (busy.isEmpty()) "download claude code" else busy, busy.isEmpty()) { Claude.fetch() }.at(top = 16))
+                            say("165 mb, straight from anthropic. needs 600 mb free to unpack, 350 mb after.")
+                        }
+                        !Claude.signed -> {
+                            col.addView(Ui.button(c, busy.ifEmpty { "sign in to claude" }, busy.isEmpty()) { Claude.sign_in { url -> runOnUiThread { browse(url) } } }.at(top = 16))
+                            say("your browser opens claude's own page. hand never sees your password.")
+                        }
+                        else -> {
+                            if (busy.isNotEmpty()) { say(busy); col.addView(Ui.button(c, "sign in again") { Claude.sign_in { url -> runOnUiThread { browse(url) } } }.at(top = 12)) } else say("ready. a change here starts with the next call.")
+                            if (Cfg.phonic_key.isEmpty()) say("to talk out loud it needs a phonic key. typing works without one.")
+                            choice("claude model", Cfg.claude_model, few("haiku" to "quickest, uses the least of your plan", "sonnet" to "quick and clever", "opus" to "cleverest, slower, uses the most")) { Cfg.claude_model = it }
+                            choice("claude effort", Cfg.claude_effort, few("low" to "quickest", "medium" to "", "high" to "thinks longest, slowest")) { Cfg.claude_effort = it }
+                            var sure = false
+                            col.addView(Ui.button(c, "remove claude code", false) { }.apply { pressable { if (!sure) { sure = true; text = "tap again to sign out and remove it"; background = Ui.round(c, Ui.RED, Ui.PILL) } else { Voice.end(); Claude.remove(); who = ""; show_settings() } } }.at(top = 16))
+                        }
+                    }
+                }
+            }
+            col = page
+        }
+        pick.addView(Ui.Choice(c, "who thinks", who, listOf(Ui.Option("", "the live voice", "one mind does it all"), Ui.Option("claude", "claude code", "on this phone, with your own claude plan"), Ui.Option("other", "another ai", "any openai-style server"))) {
+            Voice.end(); Worker.stop("stopped"); who = it; Cfg.claude = it == "claude"; Cfg.helper = it == "other"; thinker()
+        }.at(top = 8))
+        ui.launch { Claude.state.collect { if (in_settings && mind.isAttachedToWindow && who == "claude") thinker() } }
+        thinker()
+
         title("live voice")
         val pair = Ui.row(c)
         fun choose() {
@@ -322,10 +374,6 @@ class MainActivity : Activity() {
             }
         }
         choose(); col.addView(pair.at(top = 8)); say("if one drops or runs out, the other takes over by itself.")
-        fun choice(name: String, value: String, options: List<Ui.Option>, save: (String) -> Unit) = Ui.Choice(c, name, value, options, save).also { col.addView(Ui.text(c, name, 14, Ui.QUIET).at(top = 14, bottom = 6)); col.addView(it.at()) }
-        fun few(vararg o: Pair<String, String>) = o.map { (id, about) -> Ui.Option(id, id, about) }
-        fun later(box: Ui.Choice, load: () -> List<Ui.Option>) = ui.launch { withContext(Dispatchers.IO) { runCatching(load).getOrNull() }?.takeIf { it.isNotEmpty() }?.let { box.options = it; box.show() } }
-
         field("phonic key", Cfg.phonic_key, true) { Cfg.phonic_key = it }
         choice("phonic model", Cfg.phonic_model, few("phonic-1.1" to "", "phonic-latest" to "always the newest", "phonic-1" to "", "phonic-0.5" to "")) { Cfg.phonic_model = it }
         later(choice("phonic voice", Cfg.phonic_voice, few("sabrina" to "")) { Cfg.phonic_voice = it }, Lists::phonic_voices)
@@ -338,12 +386,6 @@ class MainActivity : Activity() {
         choice("gemini effort", Cfg.gemini_effort, few("minimal" to "fastest, one careful step at a time", "low" to "", "medium" to "", "high" to "thinks longest, slowest")) { Cfg.gemini_effort = it }
         say("a change here starts with the next call.")
 
-        title("second ai"); flip("let a second ai do the screen work", "off means the live voice does everything itself", Cfg.helper) { Voice.end(); Worker.stop("stopped"); Cfg.helper = it }
-        say("any openai-style server works. it also describes pictures to phonic, which cannot see.")
-        field("address", Cfg.brain_url) { Cfg.brain_url = it }
-        field("key", Cfg.brain_key, true) { Cfg.brain_key = it }
-        later(choice("model", Cfg.brain_model, few("subq-savant-latest" to "")) { Cfg.brain_model = it }, Lists::brain_models)
-        choice("effort", Cfg.brain_effort, listOf(Ui.Option("", "its own default"), Ui.Option("low", "low", "fastest"), Ui.Option("medium", "medium"), Ui.Option("high", "high", "slowest"))) { Cfg.brain_effort = it }
         val checked = Ui.text(c, "", 14, Ui.QUIET)
         col.addView(Ui.button(c, "check the keys", false) { check(checked) }.at(top = 16)); col.addView(checked.at(top = 8))
 
@@ -369,6 +411,13 @@ class MainActivity : Activity() {
 
         val head = Ui.row(c, Ui.icon(c, R.drawable.ic_back, "back") { show_home() }, Ui.text(c, "settings", 24, bold = true).at(0, weight = 1f, start = 4), Ui.text(c, "saves by itself", 13, Ui.QUIET).at(WRAP_CONTENT, end = 20)).apply { setPadding(dp(c, 8), dp(c, 8), 0, dp(c, 4)) }
         swap(Ui.column(c, head.at(), ScrollView(c).apply { addView(col); isVerticalScrollBarEnabled = false }.at(h = 0, weight = 1f)))
+    }
+
+    /** In the browser, not in an app that has taken over claude's links: the sign-in has to come back here. */
+    private fun browse(url: String) {
+        val i = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        packageManager.resolveActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")), PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName?.takeIf { it != "android" }?.let(i::setPackage)
+        runCatching { startActivity(i) }.onFailure { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
 
     /** Tries each key for real and says what to do if one fails. */

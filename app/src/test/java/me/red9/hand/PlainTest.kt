@@ -159,4 +159,28 @@ class PlainTest {
         assertEquals(300, Match.seconds("5"))
         assertNull(Match.seconds("soon"))
     }
+
+    @Test fun only_a_bare_stop_ends_things_at_once() {
+        for (t in listOf("stop", "Stop!", "no, stop it", "wait wait", "hold on", "please stop now", "never mind", "Hey hand, stop.", "cancel that", "Wait, stop. Never mind that.")) assertTrue(t, Match.halt(t))
+        for (t in listOf("stop at the next page", "wait for the download", "no, the other one", "cancel my order", "open the stopwatch", "do you mind", "hold the button", "")) assertFalse(t, Match.halt(t))
+    }
+
+    @Test fun sentences_are_read_out_one_by_one() {
+        assertEquals(0, Match.sentence_end("You have twelve gigabytes left."))
+        assertEquals(32, Match.sentence_end("You have twelve gigabytes left. That"))
+        assertEquals("Dr. Bello is free at four. ".length, Match.sentence_end("Dr. Bello is free at four. Shall"))
+        assertEquals(0, Match.sentence_end("It costs 3.50 now"))
+        assertEquals(4, Match.sentence_end("Yes\nNext"))
+    }
+
+    @Test fun marks_are_not_read_out() {
+        assertEquals("It is ready. See the page.", Match.spoken("**It is ready.** See [the page](https://x.y/z)."))
+        assertEquals("One Two", Match.spoken("- One\n- Two"))
+        assertEquals("Your code is snake_case", Match.spoken("Your code is `snake_case`"))
+    }
+
+    @Test fun the_private_folder_is_known_by_all_its_names() {
+        for (p in listOf("/data/data/me.red9.hand/shared_prefs/hand.xml", "/data/user/0/me.red9.hand/files/x", "/data/user_de/0/me.red9.hand", "/proc/self/environ")) assertTrue(p, Match.own(p, "me.red9.hand"))
+        for (p in listOf("/storage/emulated/0/Download/me.red9.hand", "/sdcard/notes.txt", "/data/local/tmp/x")) assertFalse(p, Match.own(p, "me.red9.hand"))
+    }
 }

@@ -20,12 +20,14 @@ import kotlin.reflect.KProperty
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        it = this
         Cfg.p = getSharedPreferences("hand", MODE_PRIVATE)
         Hub.dir = filesDir
         Memory.open(this)
         Hub.load()
         Past.load(Hub.lines())
     }
+    companion object { lateinit var it: App }
 }
 
 /** Everything Ed can change. Test builds start with the keys from local.properties, the real one with none. */
@@ -66,6 +68,13 @@ object Cfg {
     var brain_model by S("subq-savant-latest")
     var brain_effort by S("low")
 
+    /** Claude Code does the thinking, right here on the phone. Phonic is then only its ears and mouth. */
+    var claude by B(false)
+    var claude_model by S("sonnet")
+    var claude_effort by S("low")
+    var claude_session by S("") // the talk to go on with
+    var claude_at by S("") // it knows everything up to here
+
     var guard by B(true)
     var captions by B(true)
     var orb by B(true)
@@ -77,7 +86,7 @@ object Cfg {
     var gemini_handle by S("")
     var gemini_handle_at by S("")
 
-    val ready get() = (gemini_key.isNotEmpty() || phonic_key.isNotEmpty()) && (!helper || brain_url.isNotEmpty())
+    val ready get() = Claude.on || (gemini_key.isNotEmpty() || phonic_key.isNotEmpty()) && (!helper || brain_url.isNotEmpty())
 
     /** Takes all the keys in one paste, one NAME=value a line. Returns what it understood. */
     fun paste(t: String): List<String> = Match.keys(t).mapNotNull { (k, v) ->
@@ -146,7 +155,7 @@ object Hub {
         chat_version.value++
     }
 
-    @Synchronized fun clear() { chat.clear(); file.delete(); Past.clear(); Gemini.handle = ""; Phonic.talk = ""; chat_version.value++ }
+    @Synchronized fun clear() { chat.clear(); file.delete(); Past.clear(); Gemini.handle = ""; Phonic.talk = ""; Claude.forget(); chat_version.value++ }
 
     @Synchronized fun load() {
         runCatching { file.forEachLine { l -> runCatching { JSONObject(l).let { chat += Line(it.getString("w")[0], it.getString("t")) } } } }

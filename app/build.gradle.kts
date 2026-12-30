@@ -19,8 +19,8 @@ android {
         applicationId = "me.red9.hand"
         minSdk = 33
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "1.5"
         for (k in keys) buildConfigField("String", k, "\"\"")
     }
     signingConfigs {
@@ -41,6 +41,7 @@ android {
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { buildConfig = true }
+    packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/*.so" } } // unpacked, so Claude Code can be started from there
     lint { checkReleaseBuilds = false }
     testOptions { unitTests.isReturnDefaultValues = true }
 }

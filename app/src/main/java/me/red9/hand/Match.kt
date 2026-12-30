@@ -100,6 +100,17 @@ object Match {
         }
     }
 
+    /** Nothing but "stop": whatever is going on ends at once, without waiting for anyone to think about it. */
+    fun halt(t: String) = WORD.findAll(t.lowercase()).map { it.value }.toList().let { w -> w.any(STOP::contains) && w.all { it in STOP || it in AROUND } }
+    private val STOP = setOf("stop", "wait", "cancel", "hold", "hang", "quit", "no", "nevermind", "mind", "pause", "enough")
+    private val AROUND = "please now ok okay hey hand just it that this there all of everything never on oh uh um so then actually don't don t doing".split(' ').toSet()
+
+    /** Where the first whole sentence ends, 0 when there is none yet. Very short ones wait for more, so "Dr. " is not read as one. */
+    fun sentence_end(t: CharSequence): Int = Regex("[.!?…][\"')”’]*\\s+|\\n+").findAll(t).firstOrNull { it.range.last >= 15 || '\n' in it.value }?.let { it.range.last + 1 } ?: 0
+
+    /** Written marks that sound wrong when read out. */
+    fun spoken(t: String) = t.replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1").replace(Regex("(?m)^\\s*(#+|[-*•]|\\d+\\.)\\s+"), "").replace(Regex("\\*+|`+|__"), "").replace(Regex("\\s+"), " ").trim()
+
     /** gemini-3.8-live and up know "behavior"; older ones refuse the call when they see it. */
     fun newer_live(model: String) = (Regex("gemini-(\\d+(?:\\.\\d+)?)-live").find(model)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0) >= 3.8
 
@@ -127,6 +138,9 @@ object Match {
     private val SMALL = "a about an and are as at be by can did do does for from get had has have how i in is it its me my name of on or our should that the their there these this to use using was we were what when where which who why will with would you your they them their".split(' ').toSet()
     private val WORD = Regex("[\\p{L}\\p{N}]+") // made once: on Android making it takes longer than using it
     fun words(t: String) = WORD.findAll(t.lowercase()).map { it.value }.filter { it !in SMALL }.toSet()
+
+    /** Android has several names for one app's private folder: /data/data/<app>, /data/user/0/<app>, and through /proc. */
+    fun own(path: String, app: String) = path.startsWith("/proc/") || path.startsWith("/data/") && path.split('/').contains(app)
 
     /** Models write numbers as 5, "5", "[5]" or 5.0. All mean 5. */
     fun number(v: Any?): Int? = when (v) { is Number -> v.toInt(); null -> null; else -> Regex("-?\\d+").find(v.toString())?.value?.toInt() }

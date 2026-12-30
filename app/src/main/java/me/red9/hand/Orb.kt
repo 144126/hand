@@ -76,7 +76,8 @@ class Orb(private val s: HandService) {
     private fun window(w: Int, h: Int) = LayoutParams(w, h, LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_LAYOUT_NO_LIMITS or LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT)
         .apply { gravity = Gravity.TOP or Gravity.START; layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS; setFitInsetsTypes(0) }
 
-    private fun put(v: View, p: LayoutParams) { if (v in shown) wm.updateViewLayout(v, p) else { wm.addView(v, p); shown[v] = p } }
+    /** Fails only when Android has just switched the service off under us; then there is nothing to show on. */
+    private fun put(v: View, p: LayoutParams) { runCatching { if (v in shown) wm.updateViewLayout(v, p) else { wm.addView(v, p); shown[v] = p } } }
     private fun drop(v: View?) { if (v != null && shown.remove(v) != null) wm.removeView(v) }
     private fun close_all() { close_menu(); close_bar(); drop(card); card = null; hide_strip() }
 
@@ -134,7 +135,7 @@ class Orb(private val s: HandService) {
 
     private fun open_menu() {
         close_menu()
-        if (Cfg.helper) Brain.warm()
+        if (Cfg.helper) Brain.warm() else Claude.warm()
         val calling = Hub.call.value != Call.OFF
         val busy = Hub.task.value.isNotEmpty()
         fun cell(res: Int, label: String, strong: Boolean = false, red: Boolean = false, tap: () -> Unit) = LinearLayout(s).apply {

@@ -252,6 +252,9 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
     /** The live voice with its own hands: everything above, minus what only makes sense for a second mind. */
     val alone: List<Tool> = hands_on.filter { it.name !in listOf("ask", "done") } + voice.last()
 
+    /** For Claude Code, which searches the web better by itself. */
+    val claude: List<Tool> = alone - web
+
     suspend fun run(list: List<Tool>, name: String, args: JSONObject): Out {
         val real = ALIAS[name] ?: name
         val t = list.firstOrNull { it.name == real } ?: return Out("There is no tool called \"$name\". You have: ${list.joinToString { it.name }}.", ok = false)
@@ -403,6 +406,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
             .put("required", JSONArray(t.params.filter { it.need }.map { it.name }))
 
         fun openai(l: List<Tool>) = JSONArray(l.map { JSONObject().put("type", "function").put("function", JSONObject().put("name", it.name).put("description", it.about).put("parameters", schema(it, false))) })
+        fun mcp(l: List<Tool>) = JSONArray(l.map { JSONObject().put("name", it.name).put("description", it.about).put("inputSchema", schema(it, false)) })
         /** Blocking: with its own hands it must see what a step did before it picks the next. Google only allows it at the lowest effort. */
         fun gemini(l: List<Tool>) = JSONArray(l.map { t -> JSONObject().put("name", t.name).put("description", t.about).apply { if (!Cfg.helper && Cfg.gemini_effort == "minimal" && Match.newer_live(Cfg.gemini_model)) put("behavior", "BLOCKING"); if (t.params.isNotEmpty()) put("parameters", schema(t, true)) } })
         /** Phonic only takes strict schemas: every argument listed as required, and the optional ones allowed to be null. */
