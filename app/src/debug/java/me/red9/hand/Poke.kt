@@ -9,10 +9,16 @@ import kotlinx.coroutines.launch
 
 /** Test builds only: adb shell am broadcast -n me.red9.hand/.Poke --es say "turn the torch on" */
 class Poke : BroadcastReceiver() {
-    private companion object { var code: ((String) -> Unit)? = null }
+    private companion object { @Volatile var tools: Tools? = null; var code: ((String) -> Unit)? = null }
     override fun onReceive(c: Context, i: Intent) {
         i.getStringExtra("say")?.let { Log.i("hand", "poke say"); Hub.typed(it) }
         i.getStringExtra("speech")?.let { Voice.fake = java.io.File(Hub.dir, it).takeIf { f -> f.exists() }?.inputStream() ?: java.io.ByteArrayInputStream(ByteArray(0)); Log.i("hand", "voice: speech $it") }
+        i.getStringExtra("tool")?.let { t -> Hub.scope.launch(Dispatchers.Default) { // one tool, with nobody thinking: --es tool phone --es args "{action:open,value:Clock}"
+            val b = tools ?: Tools(HandService.it!!, true).also { tools = it }; b.freeze(); val a = System.nanoTime()
+            val r = b.run(b.alone, t, org.json.JSONObject(i.getStringExtra("args") ?: "{}"))
+            Log.i("hand", "tool: $t ${(System.nanoTime() - a) / 1_000_000} ms at=${HandService.it!!.at} ok=${r.ok} pics=${r.pics.map { it.size }}"); r.text.lines().take(40).forEach { Log.i("hand", "| $it") }
+            r.pics.firstOrNull()?.let { java.io.File(Hub.dir, "tool.jpg").writeBytes(it) }
+        } }
         i.getStringExtra("note")?.let { it.split('|').forEach { n -> Memory.save(n) } }
         i.getStringExtra("ask")?.let { q -> Hub.scope.launch(Dispatchers.Default) { val a = System.nanoTime(); val l = Memory.ask(q); Log.i("hand", "memory: ${(System.nanoTime() - a) / 1_000_000} ms of ${Memory.count()}\n" + l.joinToString("\n")) } }
         when (i.getStringExtra("do")) {
@@ -20,6 +26,7 @@ class Poke : BroadcastReceiver() {
             "hang" -> Voice.hang_up()
             "end" -> Voice.end()
             "stop" -> Hub.stop()
+            "rest" -> Far.rest()
             "signin_here" -> Claude.sign_in { u -> Log.i("hand", "claude: comes back to port ${Regex("localhost%3A(\\d+)").find(u)?.groupValues?.get(1)}") }
             "signin" -> kotlin.concurrent.thread { // sign in from another device: the link lands in signin.txt, the code it gives comes back with --es code
                 val p = Claude.command(*Claude.TALK).redirectErrorStream(true).start(); val w = p.outputStream.bufferedWriter()

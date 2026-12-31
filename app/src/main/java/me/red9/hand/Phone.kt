@@ -54,7 +54,8 @@ class Phone(private val s: HandService) {
     }
 
     /** Opens an app, a link or a settings page. Returns null when it worked, else what to do instead. */
-    fun open(what: String): String? {
+    fun open(what: String, show: Boolean = false): String? {
+        this.show = show
         val w = what.trim().trim('"', '.')
         if (Match.is_link(w)) return go(Intent(Intent.ACTION_VIEW, Uri.parse(if ("://" in w || w.startsWith("tel:") || w.startsWith("mailto:") || w.startsWith("geo:")) w else "https://$w")), w)
         val low = w.lowercase()
@@ -74,6 +75,8 @@ class Phone(private val s: HandService) {
         return go(i, hit.name)
     }
 
+    /** The next thing is opened for them to see. */
+    private var show = false
     private var early = ""
     private var early_at = 0L
     /** This will be needed in a moment, so it is opened now. False when that is known already. When it is then asked for, it is there, see [ahead]. */
@@ -92,7 +95,14 @@ class Phone(private val s: HandService) {
         private set
 
     private fun go(i: Intent, name: String): String? =
-        runCatching { target = i.component?.packageName ?: i.resolveActivity(s.packageManager)?.packageName?.takeIf { it != "android" }; s.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)) }.exceptionOrNull()?.let { "Nothing on this phone can open \"$name\"." }
+        runCatching {
+            target = i.component?.packageName ?: i.resolveActivity(s.packageManager)?.packageName?.takeIf { it != "android" }
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            // an app can only be in one place, so what they are using is never taken away from them
+            val far = if (show || target == s.packageName || target != null && target == s.theirs()) 0 else Far.up()
+            s.at = far; show = false
+            if (far == 0 && !Far.ready || !Far.start(i, far == 0)) { s.at = 0; s.startActivity(i) }
+        }.exceptionOrNull()?.let { "Nothing on this phone can open \"$name\"." }
 
     fun volume(v: String): String {
         val am = s.getSystemService(AudioManager::class.java)
@@ -150,7 +160,8 @@ class Phone(private val s: HandService) {
     /** Clock apps drop a second request that lands on top of the first, so each gets its own task, and only the clock's own message counts as done. */
     private suspend fun ask_clock(i: Intent, done: String): String {
         val t = SystemClock.uptimeMillis()
-        go(i.putExtra(AlarmClock.EXTRA_SKIP_UI, true).addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK), "clock")?.let { return it }
+        val at = s.at
+        go(i.putExtra(AlarmClock.EXTRA_SKIP_UI, true).addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK), "clock").also { s.at = at }?.let { return it }
         while (SystemClock.uptimeMillis() - t < 3000) { if ((spoke_at() ?: 0) >= t) return done; delay(40) }
         return "The clock app was asked, but it did not say it worked. Open Clock and check."
     }
@@ -177,6 +188,7 @@ class Phone(private val s: HandService) {
             name = pick.first; number = pick.second
         }
         val direct = s.hasPerm(Manifest.permission.CALL_PHONE)
+        show = true // a call is theirs to hold
         go(Intent(if (direct) Intent.ACTION_CALL else Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)), "phone")?.let { return it }
         if (!direct) { delay(800); return "The number is on the dial pad. Tap the call button to ring $name." }
         val am = s.getSystemService(AudioManager::class.java)

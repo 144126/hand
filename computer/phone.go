@@ -19,6 +19,7 @@ type link struct {
 	Phone string   `json:"phone"`
 	Lan   []string `json:"lan,omitempty"` // where the phone was last seen on a wifi
 	Job   string   `json:"job,omitempty"` // the last one, for `hand wait`
+	file  string
 }
 
 func linkFile() string {
@@ -28,18 +29,19 @@ func linkFile() string {
 }
 func (l *link) save() error {
 	b, _ := json.Marshal(l)
-	f := linkFile()
+	f := l.file
 	os.MkdirAll(filepath.Dir(f), 0o700)
 	t := fmt.Sprintf("%s.%d", f, os.Getpid())
 	if err := os.WriteFile(t, append(b, '\n'), 0o600); err != nil { return err }
 	return os.Rename(t, f)
 }
-func load() (*link, key, error) {
-	b, err := os.ReadFile(linkFile())
-	var l link
-	if err != nil || json.Unmarshal(b, &l) != nil { return nil, nil, errors.New("this computer is not linked to a phone yet. On the phone open hand, settings, \"your computer\", link a computer. Then run here: hand link CODE") }
-	k, err := base64.RawURLEncoding.DecodeString(l.Key)
-	return &l, k, err
+// More than one hand can be linked: another phone, or another user of the same one. The newest is in link.json, the others beside it.
+func links() []*link {
+	f := linkFile(); all := []string{f}
+	if os.Getenv("HAND_LINK") == "" { more, _ := filepath.Glob(filepath.Join(filepath.Dir(f), "link-*.json")); all = append(all, more...) }
+	var out []*link
+	for _, f := range all { l := &link{file: f}; if b, err := os.ReadFile(f); err == nil && json.Unmarshal(b, l) == nil { out = append(out, l) } }
+	return out
 }
 
 type reply struct { m message; body []byte }
@@ -58,10 +60,27 @@ type phone struct {
 	note    func(string)
 }
 
+// Only the hand of the user who is on the phone right now answers. So with several, whoever does is it.
 func open() (*phone, error) {
-	l, k, err := load()
-	if err != nil { return nil, err }
-	return &phone{l: l, k: k, waiting: map[string]chan reply{}, wake: 100 * time.Second, note: func(string) {}}, nil
+	var all []*phone
+	for _, l := range links() {
+		k, err := base64.RawURLEncoding.DecodeString(l.Key)
+		if err != nil { return nil, err }
+		all = append(all, &phone{l: l, k: k, waiting: map[string]chan reply{}, wake: 100 * time.Second, note: func(string) {}})
+	}
+	if len(all) == 0 { return nil, errors.New("this computer is not linked to a phone yet. On the phone open hand, settings, \"your computer\", link a computer. Then run here: hand link CODE") }
+	if len(all) == 1 { return all[0], nil }
+	type said struct { p *phone; err error }
+	c := make(chan said, len(all))
+	for _, p := range all { go func(p *phone) { _, err := p.one(message{"op": "hi"}, nil, 100*time.Second); c <- said{p, err} }(p) }
+	var err error
+	for range all {
+		x := <-c
+		if x.err != nil { if err == nil { err = x.err }; continue }
+		for _, p := range all { if p != x.p { go p.close() } }
+		return x.p, nil
+	}
+	return nil, err
 }
 
 // The wifi gets a head start, because over it nobody has to be woken and nothing uses up mobile data. Whoever is first is it.

@@ -101,6 +101,7 @@ class HandService : AccessibilityService() {
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         if (e.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) return note_or_toast(e)
         if (e.packageName == packageName && !Hub.app_open.value) return // our button and caption; with the app open they are gone, and it counts like any app
+        if (e.displayId >= 0 && e.displayId != at) return // the other screen has nothing to do with it
         last_event = SystemClock.uptimeMillis()
         when (e.eventType) { AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> last_window = last_event; AccessibilityEvent.TYPE_VIEW_SCROLLED -> last_scroll = last_event }
     }
@@ -131,26 +132,42 @@ class HandService : AccessibilityService() {
         runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
     }
 
+    /** Which screen hand works on: 0 is theirs, anything else the hidden one, see [Far]. */
+    @Volatile var at = 0
+    /** Does something on one of the screens and goes back to where it was. Only with the hands busy. */
+    inline fun <T> on(place: Int, f: () -> T): T { val was = at; at = place; try { return f() } finally { if (at == place) at = was } }
+
     fun display_box(): Rect = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+    /** The size of the screen hand works on. */
+    fun box(): Rect = (if (at == 0) null else Far.box()) ?: display_box()
+    /** What is on it, top first. */
+    fun wins(place: Int = at): List<AccessibilityWindowInfo> = if (place == 0) windows else windowsOnAllDisplays.get(place).orEmpty()
     fun locked() = getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
-    fun top_root(): AccessibilityNodeInfo? = windows.firstOrNull {
+    fun top_root(place: Int = at): AccessibilityNodeInfo? = wins(place).firstOrNull {
         it.type == AccessibilityWindowInfo.TYPE_APPLICATION && !it.isInPictureInPictureMode ||
-            it.type == AccessibilityWindowInfo.TYPE_SYSTEM && !is_bar(Rect().also(it::getBoundsInScreen), display_box())
+            it.type == AccessibilityWindowInfo.TYPE_SYSTEM && !is_bar(Rect().also(it::getBoundsInScreen), if (place == at) box() else display_box())
     }?.root
+
+    /** The app they are using this moment. */
+    fun theirs(): String? = if (locked() || !getSystemService(PowerManager::class.java).isInteractive) null else top_root(0)?.packageName?.toString()
 
     /** The status bar or navigation bar: thin and stuck to an edge. A small system pop-up is neither. */
     fun is_bar(b: Rect, full: Rect) = b.isEmpty || b.height() < full.height() / 4 && (b.top <= full.top || b.bottom >= full.bottom) || b.width() < full.width() / 4 && (b.left <= full.left || b.right >= full.right)
 
-    fun focused_field(): AccessibilityNodeInfo? = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable && it.packageName != packageName }
+    fun focused_field(): AccessibilityNodeInfo? = (if (at == 0) findFocus(AccessibilityNodeInfo.FOCUS_INPUT) else wins().firstNotNullOfOrNull { w -> w.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) })?.takeIf { it.isEditable && it.packageName != packageName }
 
     /** A small tick, felt rather than heard. */
     fun buzz() = getSystemService(VibratorManager::class.java).defaultVibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
 
     fun copy(text: String) = getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("hand", text))
 
+    /** For opening something: on the hidden screen if there is one, and then it does not matter that the phone is locked. */
+    suspend fun reach(): Boolean { if (at == 0) at = Far.up(); return wake() }
+
     /** Turns the screen on and slides away a lock with no code. True if apps can be used. */
     suspend fun wake(): Boolean {
+        if (at != 0) { if (Far.up() == at) return true; at = 0 }
         val pm = getSystemService(PowerManager::class.java)
         if (!pm.isInteractive) {
             @Suppress("DEPRECATION")
@@ -190,6 +207,7 @@ class HandService : AccessibilityService() {
             override fun onFailure(code: Int) { if (c.isActive) c.resume(null) }
         }
         // when one full window is all there is, take that one alone: our own button and caption stay out of it
+        if (at != 0) return@suspendCancellableCoroutine takeScreenshot(at, { it.run() }, cb)
         val top = windows.firstOrNull { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY && Rect().also(it::getBoundsInScreen).height() > display_box().height() / 6 }
         val whole = top?.type == AccessibilityWindowInfo.TYPE_APPLICATION && Rect().also(top::getBoundsInScreen) == display_box()
         if (Build.VERSION.SDK_INT >= 34 && whole) takeScreenshotOfWindow(top!!.id, { it.run() }, cb) else takeScreenshot(Display.DEFAULT_DISPLAY, { it.run() }, cb)

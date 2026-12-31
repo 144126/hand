@@ -34,14 +34,14 @@ class Eyes(private val s: HandService) {
 
     /** Null when the app is too busy to be read before end. */
     fun read(end: Long): Screen? {
-        val full = s.display_box()
+        val full = s.box()
         val out = Page(full)
         var pkg = ""
         var keyboard = false
-        val walk = Walk(full, s.orb?.areas().orEmpty(), end)
+        val walk = Walk(full, if (s.at != 0) emptyList() else s.orb?.areas().orEmpty(), end)
         val covered = ArrayList<Rect>()
 
-        for (w in s.windows) { // top window first
+        for (w in s.wins()) { // top window first
             val b = Rect().also(w::getBoundsInScreen)
             when (w.type) {
                 AccessibilityWindowInfo.TYPE_INPUT_METHOD -> { keyboard = true; continue }
@@ -66,9 +66,10 @@ class Eyes(private val s: HandService) {
             val whole = b.width() * b.height().toLong() > full.width() * full.height() * 9L / 10
             if (whole || w.isFocused) break
         }
-        if (pkg.isEmpty()) out.line("The screen shows nothing readable. Call look() to see a picture of it.")
+        if (pkg.isEmpty() && s.at != 0) out.line("Nothing is open on your hidden screen any more. If you did not close it, they have opened that app on their own screen: leave it to them and tell them how far you got. Anything else: open it again.")
+        else if (pkg.isEmpty()) out.line("The screen shows nothing readable. Call look() to see a picture of it.")
         val flags = buildList {
-            if (s.locked()) add("PHONE IS LOCKED")
+            if (s.at != 0) add("this is your hidden screen, they do not see it") else if (s.locked()) add("PHONE IS LOCKED")
             if (keyboard) add("keyboard is open")
             s.toast()?.let { add("message shown: \"$it\"") }
         }

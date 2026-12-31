@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 /** Something slow that a job is waiting for, such as an install. words may be empty: then it is just time passing. */
-class Wait(val words: String, val job: String, val pkg: String, val end: Long, val sec: Int)
+class Wait(val words: String, val job: String, val pkg: String, val end: Long, val sec: Int, val at: Int = 0)
 
 /** Watches the phone for slow things, so the voice is free to talk, or gone, and is called back when they happen. */
 object Later {
@@ -54,13 +54,15 @@ object Later {
             val s = HandService.it ?: continue
             val t = SystemClock.uptimeMillis()
             for (w in all()) if (t > w.end) happened(w, if (w.words.isEmpty()) "The ${w.sec} seconds are over." else "“${w.words}” has still not shown up after ${w.sec / 60} minutes. Look at what is in the way.")
-            if (s.last_event < read) continue // nothing on the screen moved
-            val front = s.top_root()?.packageName?.toString() ?: continue
-            if (front == s.packageName) continue // our own chat always has the words in it
-            val here = all().filter { it.words.isNotEmpty() && (it.pkg.isEmpty() || it.pkg == front) }
-            if (here.isEmpty() || !s.hands.busy.tryLock()) continue
-            val scr = try { read = t; s.eyes.read() } finally { s.hands.busy.unlock() }
-            for (w in here) if (Match.shows(scr.text, w.words)) happened(w, "“${w.words}” is on the screen now.")
+            if (s.last_event < read && all().all { it.at == s.at }) continue // nothing on the screen moved
+            for ((place, waits) in all().groupBy { it.at }) {
+                val front = s.top_root(place)?.packageName?.toString() ?: continue
+                if (front == s.packageName) continue // our own chat always has the words in it
+                val here = waits.filter { it.words.isNotEmpty() && (it.pkg.isEmpty() || it.pkg == front) }
+                if (here.isEmpty() || !s.hands.busy.tryLock()) continue
+                val scr = try { read = t; s.on(place) { s.eyes.read() } } finally { s.hands.busy.unlock() }
+                for (w in here) if (Match.shows(scr.text, w.words)) happened(w, "“${w.words}” is on the screen now.")
+            }
         }
     }
 }

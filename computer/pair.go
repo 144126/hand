@@ -57,6 +57,10 @@ func pair(code string) (*link, error) {
 		if err != nil { return nil, err }
 		l := &link{Key: m.str("key"), Phone: m.str("phone")}
 		if k, err := base64.RawURLEncoding.DecodeString(l.Key); err != nil || len(k) != 32 { return nil, errors.New("the phone sent no key") }
+		l.file = linkFile()
+		for _, o := range links() { // the ones before it stay
+			if o.Key == l.Key { os.Remove(o.file) } else if o.file == l.file { o.file = filepath.Join(filepath.Dir(l.file), "link-"+hex.EncodeToString(random(4))+".json"); if err := o.save(); err != nil { return nil, err } }
+		}
 		return l, l.save()
 	}
 }

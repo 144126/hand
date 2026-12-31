@@ -50,7 +50,7 @@ object Ways {
     @Synchronized fun clear() { known = JSONObject(); file.delete() }
     private fun keep() { val f = File(Hub.dir, "ways.new"); f.writeText(all.toString()); f.renameTo(file) }
 
-    private val AGAIN = setOf("open", "volume", "brightness", "torch", "play", "pause", "next", "previous", "home", "recents", "notifications", "info", "contacts", "quick_settings", "notifications_panel", "close_panel", "back")
+    private val AGAIN = setOf("open", "show", "volume", "brightness", "torch", "play", "pause", "next", "previous", "home", "recents", "notifications", "info", "contacts", "quick_settings", "notifications_panel", "close_panel", "back")
     /** Finds and shows things, or puts a switch where it should be. Whatever reaches other people, costs or cannot be taken back is Claude's to do, every time. */
     private fun harmless(name: String, a: JSONObject): Boolean = when (name) {
         "phone" -> a.optString("action") in AGAIN && a.optString("then").split('>').all { Match.harmless(it.substringBeforeLast('=')) }

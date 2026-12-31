@@ -20,8 +20,11 @@ const help = `hand gives jobs to hand, the assistant on your phone.
   hand screen [picture.jpg]     what is on the phone's screen right now
   hand put <file>...            copy files to the phone
   hand get <path> [to]          copy a file from the phone
-  hand link <code>              link this computer. the code comes from hand's settings on the phone
-  hand unlink                   forget the phone
+  hand background               let it work on a hidden screen, so nobody is disturbed. needs adb, once after
+                                the phone was started. a job does this by itself when adb is there
+  hand link <code>              link this computer. the code comes from hand's settings on the phone.
+                                several can be linked; the one in use answers
+  hand unlink                   forget every phone
   hand mcp                      an MCP server, for AI apps without a terminal
 
 A job waits for 110 seconds and goes on by itself after that. HAND_WAIT=600 waits longer.`
@@ -44,10 +47,14 @@ func run(do string, a []string) error {
 		return nil
 	case "unlink":
 		unteach()
-		if err := os.Remove(linkFile()); err != nil { return err }
+		for _, l := range links() { if err := os.Remove(l.file); err != nil { return err } }
 		fmt.Println("Forgotten here. To shut out every linked computer, tap unlink on the phone.")
 		return nil
 	case "mcp": serve(nil); return nil
+	case "background":
+		if err := background(); err != nil { return err }
+		fmt.Println("hand works on its own hidden screen now.")
+		return nil
 	}
 	p, err := open()
 	if err != nil { return err }

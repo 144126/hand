@@ -5,6 +5,7 @@ An Android app that uses your phone for you. You talk to it like a phone call, o
 - **Live call over every app.** Tap the floating button and talk. It answers out loud, does the job and stays silent when you can see that it worked. It talks when you asked something or when it did not work. You can interrupt it, add to a job, or say stop.
 - **One mind.** Phonic 1.1 does the talking and the tapping. Gemini Live takes over by itself if Phonic drops or runs out of credit. A second model for the screen work is there as a switch, off by default.
 - **Or Claude Code thinks.** Signed in with your own Claude plan, running right here on the phone, no computer needed. Its own dictation hears you and a small voice on the phone (Phonon) answers, so it needs no key at all.
+- **Out of your way.** It works on a hidden screen of its own, while you use another app or with the phone locked. Say "show me" to see it. Needs a computer with adb, once after each restart of the phone; without that it uses your screen.
 - **Small things at once.** Torch, volume, brightness, timers, alarms, music, time, battery and opening an app happen the moment you ask, with no AI in between.
 - **Floating button.** Tap for talk, mute, type, attach, words and stop. Hold to start or end a call. Drag it anywhere.
 - **Its words, one line high.** Beside the button. Scrolls by itself, drag to read back, tap for more lines, or turn it off.
@@ -49,6 +50,7 @@ So a model only has to say `tap(3)`. Every tool answers with what happened, the 
 | `Eyes.kt` | screen → numbered list |
 | `Hands.kt` | tap, type, scroll, swipe, and waiting for the app to settle |
 | `Phone.kt` | things that need no screen: open, call, alarm, timer, volume, files, web |
+| `Far.kt` | the hidden screen, and the small helper that holds it |
 | `Tools.kt` | the one list of tools, in the shape each API wants |
 | `Past.kt` | the whole talk, word for word, given to each new line |
 | `Later.kt` | watches for slow things and wakes the job up again |
@@ -69,6 +71,12 @@ So a model only has to say `tap(3)`. Every tool answers with what happened, the 
 | `MainActivity.kt`, `Ui.kt` | the app itself, and its look |
 
 Plain Kotlin and Android views. The only libraries are OkHttp and coroutines. The app is about 34 MB: the memory model, the voice, and the code that runs the voice.
+
+**The hidden screen.** Android lets no normal app put other apps on a second screen, but it lets its own shell. So `hand background` on a computer (or any job from one, by itself) starts `FarShell` over adb: the same APK, run as the shell. It makes a virtual display with its own focus that is never locked and never takes the keyboard, opens apps on it, and presses back. It answers only hand, checked by uid, and hand answers only the shell. Everything else, reading, tapping, typing and pictures, is still the accessibility service, told which display to use (`HandService.at`).
+
+- An app can only be in one place. If you have it open, the job is done on your screen; if you open it in the middle of a job, it moves to you and hand is told.
+- Two minutes after the last step the display goes dark and nothing is drawn. The helper then costs about 60 MB and no processor time.
+- When hand is updated the helper starts itself again from the new version. After a restart of the phone it has to be started again.
 
 **Claude Code on the phone.** Anthropic makes no Android build, but its Linux build runs as it is: Android is Linux underneath. `Claude.kt` downloads it from Anthropic's own npm package when you ask for it (165 MB, 350 MB unpacked), checks it against Anthropic's fingerprint, and never changes it. It is not part of this app. Four things make it work:
 

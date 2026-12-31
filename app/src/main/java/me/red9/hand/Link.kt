@@ -254,14 +254,15 @@ object Link {
         val r = try {
             if (kotlin.math.abs(System.currentTimeMillis() - m.getLong("t")) > 5 * 60_000) error("the clocks of the phone and the computer are more than five minutes apart") // or someone sends an old message again
             when (op) {
-                "hi" -> JSONObject().put("phone", Build.MODEL).put("busy", busy()).put("lan", lan())
+                "hi" -> JSONObject().put("phone", Build.MODEL).put("busy", busy()).put("lan", lan()).put("far", Far.ready)
                 "piece" -> { RandomAccessFile(part(m), "rw").use { it.seek(m.getLong("at")); it.write(body) }; JSONObject() }
                 "file" -> keep(m)
                 "job" -> { if (busy().isNotEmpty()) error("hand is busy: ${busy()}"); run(m.getString("job"), m.getString("text"), m.getJSONArray("files").let { a -> (0 until a.length()).map(a::getString) }); JSONObject() }
                 "wait" -> { if (synchronized(jobs) { m.getString("job") !in jobs }) error("hand does not know this job. It is long over, or hand was started again"); JSONObject() }
                 "see" -> { val on = App.it.getSystemService(PowerManager::class.java).isInteractive; val locked = App.it.getSystemService(KeyguardManager::class.java).isKeyguardLocked
-                    if (on && !locked) out = s.picture() ?: out
-                    val screen = if (on && !locked) s.hands.busy.let { b -> if (b.tryLock()) try { s.hands.look(); s.hands.seen.text } finally { b.unlock() } else s.hands.seen.text } else ""
+                    val seen = s.at != 0 || on && !locked // its own screen can be seen even while the phone is locked
+                    if (seen) out = s.picture() ?: out
+                    val screen = if (seen) s.hands.busy.let { b -> if (b.tryLock()) try { s.hands.look(); s.hands.seen.text } finally { b.unlock() } else s.hands.seen.text } else ""
                     JSONObject().put("text", (if (!on) "The screen is off. " else if (locked) "The phone is locked. " else "") + (if (busy().isEmpty()) "hand is free." else "hand is busy: ${busy()}.") + " Battery ${s.getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)}%.\n$screen") }
                 "get" -> { val f = File(m.getString("path")).canonicalFile
                     if (!f.path.startsWith("/storage/") || !f.isFile) error("there is no such file in the phone's shared storage: ${m.getString("path")}")

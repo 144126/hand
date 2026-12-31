@@ -3,3 +3,4 @@
 -dontwarn org.openjsse.**
 -keep class me.red9.hand.Native { *; }
 -keep interface me.red9.hand.Native$Sink { *; }
+-keep class me.red9.hand.FarShell { public static void main(java.lang.String[]); }

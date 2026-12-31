@@ -74,6 +74,7 @@ func (p *phone) start(job string, files []string, say func(string)) (string, cha
 	r, err := p.one(message{"op": "hi"}, nil, 30*time.Second)
 	if err != nil { return "", nil, err }
 	if b := r.m.str("busy"); b != "" { return "", nil, errors.New("hand is busy: " + b + ". Try again when that is over") }
+	if r.m["far"] == false && adb() != "" { background() } // without it the job would be done on the screen they are using
 	paths := []string{}
 	for _, f := range files { at, err := p.put(f, say); if err != nil { return "", nil, err }; paths = append(paths, at) }
 	id := hex.EncodeToString(random(4))

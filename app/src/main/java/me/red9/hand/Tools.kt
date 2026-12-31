@@ -37,7 +37,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
 
     private val phone = Tool(
         "phone", "Do one instant thing on the phone without touching the screen. value is only needed where shown: " +
-            "open (value: app name, web link or settings page such as \"wifi settings\"; \"hand settings\" are your own), back, home, recents, notifications (list them), notifications_panel, reply (value: \"1: text\", number from notifications), " +
+            "open (value: app name, web link or settings page such as \"wifi settings\"; \"hand settings\" are your own), show (put it on their screen, for them to see: an app, link or page, or without a value what you are working on), their_screen (work on what they have in front of them), back, home, recents, notifications (list them), notifications_panel, reply (value: \"1: text\", number from notifications), " +
             "call (value: contact name or number), contacts (value: name), add_contact (value: \"Bola, 08031234567\"), volume (value: 0-100, up, down), brightness (value: 0-100), torch (value: on, off), play, pause, next, previous, " +
             "alarm (value: \"07:30 label\"), timer (value: \"10 minutes\"), copy (value: text), quick_settings, lock, screenshot, info (time, battery, internet)",
         listOf(P("action", "string", "Which thing to do.", options = ACTIONS), P("value", "string", "Extra detail, only for the actions that need it.", need = false)),
@@ -218,7 +218,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
                 live && (q.isNotEmpty() || sec > 20) -> {
                     val most = if (q.isEmpty()) sec - gone.toInt() else maxOf(sec, 900)
                     val home = was.pkg == s.packageName || "launcher" in was.pkg
-                    Later.add(Wait(q, task(), if (home) "" else was.pkg, SystemClock.uptimeMillis() + most * 1000L, most))
+                    Later.add(Wait(q, task(), if (home) "" else was.pkg, SystemClock.uptimeMillis() + most * 1000L, most, s.at))
                     Out("Not yet. The phone is watching for it now, and a [phone] line will tell you the moment it happens. Tell the user in a few words that you will carry on then, and stop there. Do not call wait again. They can use the phone for other things.", parked = true)
                 }
                 else -> screen(if (q.isEmpty()) "Waited $gone seconds." else "\"$q\" has not appeared after $sec seconds.", q.isEmpty())
@@ -263,9 +263,8 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
         web,
         Tool("look", "See what is on the screen right now, to talk about it.", listOf(P("question", "string", "What the user wants to know about it.", need = false))) { a ->
             h.busy.withLock {
-                if (!s.wake()) return@withLock Out(LOCKED, ok = false)
-                val scr = h.look()
-                val pic = s.picture(null, 640)
+                val (scr, pic) = s.on(0) { if (!s.wake()) return@withLock Out(LOCKED, ok = false); h.look() to s.picture(null, 640) }
+                if (s.at != 0) h.look() // the hands go on where they were
                 if (Voice.sees || pic == null) Out(scr.text.take(3500), listOfNotNull(pic))
                 else Out(scr.text.take(2500) + "\nIn the picture: " + Brain.see(pic, a.optString("question").ifEmpty { "Describe what is on this phone screen in three sentences." }))
             }
@@ -328,7 +327,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
             "date" -> "It's ${day("EEEE, d MMMM")}."
             "battery" -> ph.battery(); "storage" -> ph.storage(); "next_alarm" -> ph.next_alarm()
             // they can see it come up, so nobody has to wait for it to be ready
-            "open" -> h.busy.withLock { if (!s.wake()) return null; val t = SystemClock.uptimeMillis(); if (ph.open(v) != null) return null; step("opened $v"); h.there(ph.target, h.seen.pkg, t); "Opened $v." }
+            "open" -> h.busy.withLock { s.at = 0; if (!s.wake()) return null; val t = SystemClock.uptimeMillis(); if (ph.open(v, show = true) != null) return null; step("opened $v"); h.there(ph.target, h.seen.pkg, t); "Opened $v." }
             "claude_account" -> Claude.next()?.let { "Claude now uses $it." } ?: "There is only one Claude account here. You can add another in my settings."
             in GLOBAL -> if (!s.performGlobalAction(GLOBAL[action]!!)) null else if (action == "screenshot") "Screenshot taken." else "Done."
             else -> phone_do(action, v).takeIf { it.ok }?.text?.substringBefore("\n\n")?.takeUnless { t -> t.startsWith("Pressed") || t.startsWith("The clock app was asked") || t.startsWith("The torch is busy") || t.startsWith("This phone has no") }
@@ -365,7 +364,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
     fun way(): String = synchronized(way) { way.joinToString(", ").also { way.clear() } }
 
     /** One action at a time, on a screen that is on and unlocked. */
-    private suspend fun touch(f: suspend () -> Out): Out = h.busy.withLock { if (s.wake()) f() else Out(LOCKED, ok = false) }
+    private suspend fun touch(opens: Boolean = false, f: suspend () -> Out): Out = h.busy.withLock { if (if (opens) s.reach() else s.wake()) f() else Out(LOCKED, ok = false) }
 
     private suspend fun act(a: JSONObject, key: String, f: suspend (Item) -> Out): Out = touch {
         val n = Match.line(a.opt(key)); val q = a.optString(key).trim()
@@ -399,7 +398,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
 
     private fun spot(v: Any?): PointF? {
         val nums = Regex("-?\\d+(\\.\\d+)?").findAll(v?.toString() ?: return null).map { it.value.toFloat() }.toList()
-        val b = s.display_box()
+        val b = s.box()
         return when {
             nums.size >= 2 -> PointF(nums[0].coerceIn(0f, 1000f) * b.width() / 1000, nums[1].coerceIn(0f, 1000f) * b.height() / 1000)
             nums.size == 1 -> h.find(shown, nums[0].toInt())?.let { PointF(it.box.exactCenterX(), it.box.exactCenterY()) }
@@ -458,18 +457,32 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
     }
 
     private suspend fun phone_do(action: String, v: String): Out {
+        if (s.at != 0) when (action) {
+            "back" -> return touch { val t = SystemClock.uptimeMillis(); val ok = Far.key(KeyEvent.KEYCODE_BACK); h.settle(t); step("back"); screen(if (ok) "Done: back." else "Back did not work here.", ok) }
+            "home", "recents", "split_screen", "close_panel" -> return screen("Not needed: this is your own hidden screen, with one app at a time. Open the app you want.", false)
+            "notifications_panel", "quick_settings", "power_menu", "brightness" -> { s.at = 0 } // there is only one of these, on their screen
+        }
         val global = GLOBAL[action]
         if (global != null) return touch { val t = SystemClock.uptimeMillis(); val was = h.seen.pkg; val ok = s.performGlobalAction(global); if (action in PANELS) h.arrive(null, was, t, 1200) else if (action != "lock") h.settle(t); step(action.replace('_', ' ')); if (action == "lock") Out("Locked.") else screen(if (ok) "Done: $action." else "Android refused: $action.", ok) }
         fun need(ex: String): Out? = if (v.isEmpty()) Out("$action needs a value. Example: phone(\"$action\", \"$ex\").", ok = false) else null
         return when (action) {
-            "open" -> need("WhatsApp") ?: touch {
+            "open" -> need("WhatsApp") ?: touch(opens = true) {
                 val ahead = ph.ahead(v); val t = ahead ?: SystemClock.uptimeMillis()
                 val bad = if (ahead == null) ph.open(v) else null
                 if (bad != null) return@touch screen(bad, false)
                 step("opened $v")
                 h.arrive(ph.target, if (ahead == null) h.seen.pkg else "", t)
-                screen("Opened $v." + shortcut(h.seen.pkg))
+                screen("Opened $v" + (if (Far.ready && s.at == 0 && h.seen.pkg != s.packageName) " on their screen, because they are using that app now." else ".") + shortcut(h.seen.pkg))
             }
+            "show" -> touch {
+                if (s.at == 0 && v.isEmpty()) return@touch screen("They see this already: you are on their screen.")
+                val what = v.ifEmpty { h.look().pkg }; s.at = 0
+                if (!s.wake()) return@touch Out(LOCKED, ok = false)
+                val was = h.look().pkg; val t = SystemClock.uptimeMillis()
+                ph.open(what, show = true)?.let { bad -> return@touch screen(bad, false) }
+                step("showed $what"); h.arrive(ph.target, was, t); screen("It is on their screen now, and so are you.")
+            }
+            "their_screen" -> { s.at = 0; touch { h.look(); screen("You are on their screen now. They see what you do, until you open something.") } }
             "brightness" -> need("50") ?: touch {
                 val t = SystemClock.uptimeMillis(); val was = h.look().pkg
                 s.performGlobalAction(GLOBAL["quick_settings"]!!); h.arrive(null, was, t, 1200)
@@ -482,9 +495,9 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
             "scroll_down", "scroll_up" -> touch { screen(if (h.scroll(action.substringAfter('_'), null)) "Scrolled." else "This is the end.") }
             "notifications" -> Out(ph.notifications())
             "reply" -> need("1: on my way") ?: Out(ph.reply(v)).also { step("replied from a notification") }
-            "call" -> need("Mum") ?: touch { step("call: $v"); val r = ph.call(v); h.look(); screen(r) }
+            "call" -> need("Mum") ?: s.on(0) { touch { step("call: $v"); val r = ph.call(v); h.look(); screen(r) } }
             "contacts" -> need("John") ?: Out(ph.contacts(v).joinToString("\n") { "${it.first}: ${it.second}" }.ifEmpty { "No contact matches \"$v\" (or contacts are not allowed yet)." })
-            "add_contact" -> need("Bola, 08031234567") ?: touch {
+            "add_contact" -> need("Bola, 08031234567") ?: touch(opens = true) {
                 if (ph.has_contact(v) == true) return@touch Out("$v is already in the contacts. Nothing to do.")
                 val t = SystemClock.uptimeMillis()
                 val bad = ph.add_contact(v)
@@ -527,7 +540,7 @@ class Tools(private val s: HandService, private val live: Boolean = false, priva
         const val LOCKED = "The phone is locked with a code only the user can enter. Ask them to unlock it, then try again."
         val GLOBAL = mapOf("back" to 1, "home" to 2, "recents" to 3, "notifications_panel" to 4, "quick_settings" to 5, "power_menu" to 6, "split_screen" to 7, "lock" to 8, "screenshot" to 9, "close_panel" to 15)
         private val PANELS = listOf("home", "recents", "notifications_panel", "quick_settings", "close_panel")
-        val ACTIONS = listOf("open", "back", "home", "recents", "scroll_down", "scroll_up", "notifications", "notifications_panel", "reply", "call", "contacts", "add_contact", "volume", "brightness", "torch", "play", "pause", "next", "previous", "alarm", "timer", "copy", "quick_settings", "close_panel", "split_screen", "power_menu", "lock", "screenshot", "info")
+        val ACTIONS = listOf("open", "show", "their_screen", "back", "home", "recents", "scroll_down", "scroll_up", "notifications", "notifications_panel", "reply", "call", "contacts", "add_contact", "volume", "brightness", "torch", "play", "pause", "next", "previous", "alarm", "timer", "copy", "quick_settings", "close_panel", "split_screen", "power_menu", "lock", "screenshot", "info")
         private val ALIAS = mapOf("click" to "tap", "press" to "tap", "input" to "type", "input_text" to "type", "write" to "type", "swipe" to "gesture", "see" to "look", "read" to "read_all", "finish" to "done", "search" to "web", "read_file" to "files", "start_task" to "do_task")
 
         fun schema(t: Tool, up: Boolean) = JSONObject().put("type", if (up) "OBJECT" else "object")

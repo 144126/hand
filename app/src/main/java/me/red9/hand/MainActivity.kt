@@ -434,6 +434,7 @@ class MainActivity : Activity() {
 
         title("your computer")
         say("any ai agent on your computer can give hand jobs and files, from anywhere: claude code, codex, t3 code or your own scripts. paying and deleting still wait for your yes here.")
+        say(if (Far.ready) "hidden screen: on. jobs run there, so you can go on using the phone, or lock it. say \"show me\" to see one." else "hidden screen: off, so jobs use your screen. to let them run out of sight, turn on usb or wireless debugging, connect the phone to a linked computer and run there: hand background. once after each restart of the phone.")
         val desk = Ui.column(c); col.addView(desk.at())
         fun desk() {
             desk.removeAllViews(); val was = col; col = desk

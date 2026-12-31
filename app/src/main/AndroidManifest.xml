@@ -68,6 +68,12 @@
             </intent-filter>
         </receiver>
 
+        <!-- where the helper with the hidden screen says hello. it answers the shell and nobody else -->
+        <provider
+            android:name=".Far$Door"
+            android:authorities="me.red9.hand.far"
+            android:exported="true" />
+
         <!-- one service does it all: eyes, fingers, floating button and the live call -->
         <service
             android:name=".HandService"

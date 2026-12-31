@@ -143,7 +143,7 @@ class Hands(private val s: HandService, private val eyes: Eyes) {
     }
 
     suspend fun pinch(c: PointF, out: Boolean): Boolean {
-        val r = s.display_box().width() * 0.35f
+        val r = s.box().width() * 0.35f
         val q = r * 0.2f
         val (from, to) = if (out) q to r else r to q
         return play(listOf(stroke(c.x - from, c.y, c.x - to, c.y, 0, 350), stroke(c.x + from, c.y, c.x + to, c.y, 0, 350)), c.x, c.y)
@@ -153,16 +153,16 @@ class Hands(private val s: HandService, private val eyes: Eyes) {
 
     /** Kept on the screen: android refuses a movement that leaves it. */
     private fun line(x1: Float, y1: Float, x2: Float, y2: Float): Path {
-        val b = s.display_box()
+        val b = s.box()
         fun fx(v: Float) = v.coerceIn(1f, b.width() - 2f)
         fun fy(v: Float) = v.coerceIn(1f, b.height() - 2f)
         return Path().apply { moveTo(fx(x1), fy(y1)); if (x1 != x2 || y1 != y2) lineTo(fx(x2), fy(y2)) }
     }
 
     private suspend fun play(strokes: List<StrokeDescription>, vararg xy: Float): Boolean {
-        val back = s.orb?.step_aside(xy) // our own button must never catch the tap
+        val back = if (s.at != 0) null else s.orb?.step_aside(xy) // our own button must never catch the tap
         val ok = suspendCancellableCoroutine { c ->
-            val g = GestureDescription.Builder().apply { strokes.forEach(::addStroke) }.build()
+            val g = GestureDescription.Builder().setDisplayId(s.at).apply { strokes.forEach(::addStroke) }.build()
             val cb = object : AccessibilityService.GestureResultCallback() {
                 override fun onCompleted(d: GestureDescription?) { if (c.isActive) c.resume(true) }
                 override fun onCancelled(d: GestureDescription?) { if (c.isActive) c.resume(false) }
@@ -248,7 +248,7 @@ class Hands(private val s: HandService, private val eyes: Eyes) {
         val able = node?.actionList?.map { it.id }.orEmpty()
         val done = node != null && action.any { it in able && node.performAction(it) }
         if (done) { settle_scroll(t); if (seen.sig != before) return true }
-        val b = node?.let { Rect().also(it::getBoundsInScreen) } ?: s.display_box().let { Rect(0, it.height() / 5, it.width(), it.height() * 4 / 5) }
+        val b = node?.let { Rect().also(it::getBoundsInScreen) } ?: s.box().let { Rect(0, it.height() / 5, it.width(), it.height() * 4 / 5) }
         val cx = b.exactCenterX(); val cy = b.exactCenterY()
         val dx = b.width() * 0.32f; val dy = b.height() * 0.32f
         val t2 = SystemClock.uptimeMillis()
