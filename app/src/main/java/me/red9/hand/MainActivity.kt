@@ -77,7 +77,7 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); shared(i); if (i.getBooleanExtra("settings", false) && !in_settings) show_settings() }
     // counted, because a second copy of this page starts before the first one stops
-    override fun onStart() { super.onStart(); Update.check(); Hub.app_open.value = ++open > 0; if (Cfg.helper) Brain.warm() else Claude.warm() }
+    override fun onStart() { super.onStart(); if (!BuildConfig.FDROID) Update.check(); Hub.app_open.value = ++open > 0; if (Cfg.helper) Brain.warm() else Claude.warm() }
     override fun onStop() { Hub.app_open.value = --open > 0; super.onStop() }
     override fun onResume() { super.onResume(); if (!in_settings) setup() }
     override fun onDestroy() { ui.cancel(); super.onDestroy() }

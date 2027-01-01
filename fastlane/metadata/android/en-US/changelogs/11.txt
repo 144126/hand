@@ -1,0 +1,1 @@
+1.10: works on its own hidden screen while you use the phone, or while it is locked. Also: stays signed out on welcome screens, a heading for memory, and deleting always asks.

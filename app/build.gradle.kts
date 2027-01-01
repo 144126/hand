@@ -9,6 +9,8 @@ plugins {
 // a key, so the APK is safe to publish: the app asks for them on first run.
 val local = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use(::load) }
 val keys = listOf("BRAIN_URL", "BRAIN_KEY", "GEMINI_KEY", "PHONIC_KEY", "OWNER")
+// F-Droid builds update through F-Droid, so they never download an APK themselves.
+val fdroidBuild = project.hasProperty("fdroid")
 val signing = Properties().apply { file("${System.getProperty("user.home")}/.config/hand/signing.properties").takeIf { it.exists() }?.inputStream()?.use(::load) }
 
 android {
@@ -22,6 +24,7 @@ android {
         versionCode = 11
         versionName = "1.10"
         for (k in keys) buildConfigField("String", k, "\"\"")
+        buildConfigField("boolean", "FDROID", "$fdroidBuild")
     }
     signingConfigs {
         if (!signing.isEmpty) create("release") {

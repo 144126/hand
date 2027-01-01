@@ -1,0 +1,29 @@
+hand uses your phone for you. Talk to it like a phone call, or type, and it taps, types, scrolls, reads and swipes in any app while you do something else.
+
+What it can do:
+
+* Live call over every app: it answers out loud, does the job and stays silent when the result is already on screen. You can interrupt, add to a job or say stop.
+* Out of your way: it works on a hidden screen of its own while you use another app or while the phone is locked. Say "show me" to watch. After a phone restart the hidden screen needs a linked computer once over wireless debugging.
+* Small things at once: torch, volume, brightness, timers, alarms, music, time, battery and opening an app, with no AI in between.
+* A floating button with talk, mute, type, attach, words and stop. Drag it anywhere. Its words appear one line high beside it.
+* Pictures and files: attach them from anywhere, or share them to hand from another app.
+* One long talk: hanging up, a dropped connection or changing the voice carries on from the last word.
+* Waits by itself for installs, downloads and replies, then finishes the job even if the call is off.
+* Repeating jobs ("every ten minutes, look if...") and goals ("don't stop until...").
+* Skills: ways of working you write down once, used by every voice.
+* Your computer can ask too: Claude Code, Codex, T3 Code or any AI app can send jobs, pictures and files through the included command line tool and MCP server.
+* Long memory on the phone: saves what matters and finds it by meaning.
+* Sees and uses its own app and settings like any other app.
+* Asks first before paying or deleting something you did not ask it to delete.
+
+How it thinks:
+
+Phonic 1.1 can do the live voice and the tapping itself. Gemini Live takes over if Phonic drops or runs out of credit. Claude Code can also think on the phone, signed in with your own Claude plan, with its dictation and a small on-device voice (Phonon); no computer is needed. You bring your own keys or account: the app contains none. An OpenAI-compatible server can be used for the second model.
+
+Privacy:
+
+While it works, what is on the screen goes to the AI service you picked. Nothing is sent just by opening the app. Memory and history stay on the phone. The link to a computer is end-to-end encrypted through the relay at hand.red9.me, whose source is included and can be self-hosted.
+
+Licenses and credits:
+
+The app is MIT licensed. The on-device voice is Phonon 4.5M by Gradium, CC BY-NC 4.0 (not for commercial use). The long-memory model is mdbr-leaf-ir by MongoDB, Apache-2.0. musl 1.2.5 is MIT. Claude Code is downloaded from Anthropic when requested and is not part of this app. hand is not made or backed by Anthropic, Google or Gradium.
